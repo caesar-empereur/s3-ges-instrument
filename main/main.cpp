@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <esp_heap_caps.h>
+#include "wireless/wifi-station.h"
 #include <lvgl.h>
 #include "gyro/qmi.h"
 #include "button/button.h"
@@ -97,5 +98,6 @@ void setup() {
     system_up_ui_lvgl();
     show_gesture();
     button_init();
+    wifi_station_restore();
 }
 void loop() { battery_poll(); button_poll(); lvgl_check_touch(); }

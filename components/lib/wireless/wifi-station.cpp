@@ -1,6 +1,7 @@
 #include "wifi-station.h"
 #include "bluetooth.h"
 #include "esp_wifi.h"
+#include "nvs.h"
 #include "esp_netif.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -25,6 +26,43 @@ static void wipe(void *data, size_t n) {
     volatile unsigned char *p=(volatile unsigned char *)data;
     while(n--) *p++=0;
 }
+// One NVS value protects the previous working profile during a failed join.
+struct Profile {
+    char ssid[33];
+    char password[64];
+};
+bool load_profile(Profile &p){
+    nvs_handle_t h;
+    if(nvs_open("station",NVS_READONLY,&h)!=ESP_OK) return false;
+    size_t n=sizeof p;
+    esp_err_t rc=nvs_get_blob(h,"last_v1",&p,&n);
+    nvs_close(h);
+    return rc==ESP_OK && n==sizeof p && p.ssid[0] && !p.ssid[32] && !p.password[63];
+}
+std::atomic<bool> save_pending{false};
+void store_profile(){
+    // Run flash writes on the wireless worker, not the IP event loop.
+    wifi_config_t cfg{};
+    if(esp_wifi_get_config(WIFI_IF_STA,&cfg)!=ESP_OK) return;
+    Profile p{},old{};
+    memcpy(p.ssid,cfg.sta.ssid,32);
+    memcpy(p.password,cfg.sta.password,63);
+    wipe(&cfg,sizeof cfg);
+    bool accepted=false;
+    wifi.edit([&](auto &s){accepted=s.connected && !strcmp(p.ssid,s.peer);});
+    if(accepted && (!load_profile(old) || memcmp(&old,&p,sizeof p))){
+        nvs_handle_t h;
+        esp_err_t rc=nvs_open("station",NVS_READWRITE,&h);
+        if(rc==ESP_OK){
+            rc=nvs_set_blob(h,"last_v1",&p,sizeof p);
+            if(rc==ESP_OK) rc=nvs_commit(h);
+            nvs_close(h);
+        }
+        ESP_LOGI("wireless","save profile: %s",esp_err_to_name(rc));
+    }
+    wipe(&p,sizeof p);
+    wipe(&old,sizeof old);
+}
 void wifi_event(void *, esp_event_base_t base, int32_t id, void *arg) {
     if(base==IP_EVENT && id==IP_EVENT_STA_GOT_IP) {
         auto *e=(ip_event_got_ip_t *)arg;
@@ -37,6 +75,7 @@ void wifi_event(void *, esp_event_base_t base, int32_t id, void *arg) {
             s.status=I18N_RAD_ONLINE;
         });
         ESP_LOGI("wireless","Wi-Fi obtained IP");
+        save_pending=true;
     } else if(base==WIFI_EVENT && id==WIFI_EVENT_STA_DISCONNECTED) {
         auto *e=(wifi_event_sta_disconnected_t *)arg;
         deadline=0;
@@ -159,7 +198,9 @@ esp_err_t run_wifi(const Request &r) {
 void worker(void *) {
     Request *packet=nullptr;
     for(;;) {
-        if(xQueueReceive(commands,&packet,pdMS_TO_TICKS(deadline.load()?250:1000))) {
+        bool have_packet=xQueueReceive(commands,&packet,pdMS_TO_TICKS(deadline.load()?200:1000))==pdTRUE;
+        if(save_pending.exchange(false)) store_profile();
+        if(have_packet) {
             auto &req=*packet;
             ESP_LOGI("wireless","%s op=%d internal=%u",req.ble?"BLE":"Wi-Fi",req.op,
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
@@ -213,4 +254,23 @@ bool radio_submit(bool ble,radio_op_t op,const radio_device_t *device,const char
     wipe(packet,sizeof *packet);
     free(packet);
     return false;
+}
+
+bool wifi_station_has_ip(){
+    bool ready=false;
+    wifi.edit([&](auto &s){ready=s.connected && s.ip[0];});
+    return ready;
+}
+
+void wifi_station_restore(){
+    Profile p{};
+    if(load_profile(p)){
+        radio_device_t device{};
+        strlcpy(device.name,p.ssid,sizeof device.name);
+        device.secure=p.password[0]!=0;
+        ESP_LOGI("wireless","restoring last working profile");
+        if(!radio_submit(false,RADIO_JOIN,&device,p.password))
+            ESP_LOGW("wireless","profile enqueue failed");
+    }
+    wipe(&p,sizeof p);
 }

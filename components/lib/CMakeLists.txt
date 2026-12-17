@@ -28,6 +28,7 @@ idf_component_register(
     "map/map-sd.cpp"
     "map/sd-browser.cpp"
     "map/map-ui.cpp"
+    "map/osm-tiles.cpp"
 
     "lvgl/lvgl-display-init.cpp"
     "lvgl/fps-monitor.c"
@@ -60,6 +61,11 @@ idf_component_register(
 	nvs_flash
 	esp_wifi
 	esp_netif
+    esp_http_client
+    mbedtls
+    espressif__libpng
+    lwip
 	esp_event
 	bt
 )
+

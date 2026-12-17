@@ -16,3 +16,6 @@ struct RadioState {
     }
     void read(radio_state_t *out) {edit([&](auto &s){ *out=s; });}
 };
+
+bool wifi_station_has_ip();
+void wifi_station_restore();

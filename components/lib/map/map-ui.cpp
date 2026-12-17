@@ -1,6 +1,8 @@
 #include "map-ui.h"
 #include "map-ui-config.h"
 #include "map-sd.h"
+#include "osm-tiles.h"
+#include "../refresh/refresh-data.h"
 
 #include "../font/app-font.h"
 #include "../i18n/i18n.h"
@@ -35,7 +37,6 @@ static constexpr int32_t MAP_GPS_MARKER_HALF = MAP_GPS_MARKER_SIZE / 2;
 static lv_obj_t * s_screen;
 static lv_obj_t * s_root;
 static lv_obj_t * s_canvas;
-static lv_obj_t * s_tile_bg[9];
 static lv_obj_t * s_tile_img[9];
 static lv_obj_t * s_gps_marker;
 static lv_obj_t * s_title_label;
@@ -72,6 +73,12 @@ static double s_center_lon = MAP_UI_DEFAULT_LON;
 static gps_data_t s_last_gps_data;
 static bool s_has_last_gps_data;
 static bool s_pending_redraw;
+static uint32_t s_last_motion;
+static bool s_was_online;
+static char s_osm_failed[9][28];
+static int s_failure_idx;
+static bool s_from_disk;
+static uint32_t s_next_fetch;
 static bool s_urgent_redraw;
 static bool s_embedded_draw;
 static uint8_t s_active_control;
@@ -197,6 +204,7 @@ struct TileLoadRequest {
     int32_t idx;
     char key[28];
     char path[MAP_SD_TILE_PATH_MAX];
+    bool check_osm;
 };
 
 static bool ensure_tile_buffer(int32_t idx)
@@ -379,6 +387,51 @@ static bool restore_tile_cache_to_slot(int32_t cache_idx, int32_t slot_idx, cons
     return true;
 }
 
+// Only the SD task owns these source buffers. A 3x3 viewport intersects
+// at most four parents at z-1. Never save an enlarged preview as a real tile.
+struct ParentTile {
+    int z=-1,x=0,y=0;
+    uint16_t *pixels=nullptr;
+};
+static const uint16_t *parent_pixels(int z,int x,int y){
+    static ParentTile parents[4];
+    static unsigned next;
+    for(auto &p:parents)
+        if(p.z==z && p.x==x && p.y==y) return p.pixels;
+    char path[MAP_SD_TILE_PATH_MAX];
+    snprintf(path,sizeof path,MAP_SD_RGB565_TILE_PATH_FORMAT,(unsigned)z,(long)x,(long)y);
+    FILE *file=fopen(path,"rb");
+    if(!file) return nullptr;
+    auto &p=parents[next++%4];
+    p.z=-1;
+    if(!p.pixels) p.pixels=(uint16_t*)heap_caps_malloc(TILE_BYTES_RGB565,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    bool ok=p.pixels && fread(p.pixels,1,TILE_BYTES_RGB565,file)==TILE_BYTES_RGB565;
+    fclose(file);
+    if(!ok) return nullptr;
+    p.z=z;p.x=x;p.y=y;
+    return p.pixels;
+}
+static bool make_preview(const TileLoadRequest &request){
+    int z,x,y;
+    if(sscanf(request.key,"%d/%d/%d",&z,&x,&y)!=3 || !ensure_tile_buffer(request.idx)) return false;
+    for(int shift=1;shift<=6 && shift<=z;shift++){
+        auto *src=parent_pixels(z-shift,x>>shift,y>>shift);
+        if(!src) continue;
+        const int scale=1<<shift;
+        int sx=(x%scale)*(TILE_SIZE>>shift), sy=(y%scale)*(TILE_SIZE>>shift);
+        auto *dst=(uint16_t*)s_tile_rgb565[request.idx];
+        for(int row=0;row<TILE_SIZE;row+=scale){
+            const auto *line=src+(sy+(row>>shift))*TILE_SIZE+sx;
+            for(int col=0;col<TILE_SIZE;col++) dst[col]=line[col>>shift];
+            for(int i=1;i<scale;i++) memcpy(dst+i*TILE_SIZE,dst,TILE_SIZE*2);
+            dst+=scale*TILE_SIZE;
+        }
+        ESP_LOGI(TAG,"preview z%d from z%d",z,z-shift);
+        return true;
+    }
+    return false;
+}
+
 static void tile_loader_task(void * arg)
 {
     (void)arg;
@@ -397,11 +450,23 @@ static void tile_loader_task(void * arg)
         }
 
         s_tile_load_state[request.idx] = TILE_LOAD_LOADING;
-        bool ok = read_rgb565_tile_into_buffer(request.path, request.idx);
+        uint16_t *cached=nullptr;
+        bool hit=request.check_osm && osm_cached(request.key,&cached);
+        bool ok=false;
+        if(hit){
+            if(ensure_tile_buffer(request.idx)){
+                memcpy(s_tile_rgb565[request.idx],cached,TILE_BYTES_RGB565);
+                ok=true;
+            }
+            free(cached);
+            ESP_LOGI(TAG,"OSM disk hit");
+        }else ok=read_rgb565_tile_into_buffer(request.path,request.idx);
+        bool preview=!ok && make_preview(request);
+        ok=ok || preview;
         snprintf(s_tile_load_keys[request.idx], sizeof(s_tile_load_keys[request.idx]),
-                 "%s", request.key);
+                 "%s%.26s",hit?"@":preview?"~":"",request.key);
         static bool reported;
-        if(ok && !reported) {
+        if(ok && !preview && !hit && !reported) {
             ESP_LOGI(TAG,"tile read: %s bytes=%d stack_free=%u",request.path,(int)TILE_BYTES_RGB565,
                      (unsigned)uxTaskGetStackHighWaterMark(nullptr));
             reported=true;
@@ -426,7 +491,7 @@ static void ensure_tile_loader_task(void)
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
         BaseType_t ret = xTaskCreatePinnedToCoreWithCaps(
-            tile_loader_task, "map_tile", 10240, NULL, 3, &s_tile_load_task, 0,
+            tile_loader_task, "map_tile", 20480, NULL, 3, &s_tile_load_task, 0,
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if(ret != pdPASS) {
             ESP_LOGE(TAG, "Failed to create tile loader task");
@@ -449,6 +514,7 @@ static bool queue_rgb565_tile_load(int32_t idx, const char * key, const char * p
 
     TileLoadRequest request = {};
     request.idx = idx;
+    request.check_osm = s_was_online;
     snprintf(request.key, sizeof(request.key), "%s", key);
     snprintf(request.path, sizeof(request.path), "%s", path);
     // Publish before waking the other core so a fast read cannot be
@@ -842,15 +908,6 @@ static void map_ui_create(void)
     lv_obj_remove_flag(s_canvas, LV_OBJ_FLAG_SCROLLABLE);
 
     for(int32_t i = 0; i < 9; i++) {
-        s_tile_bg[i] = lv_obj_create(s_canvas);
-        lv_obj_remove_style_all(s_tile_bg[i]);
-        lv_obj_set_size(s_tile_bg[i], TILE_SIZE, TILE_SIZE);
-        lv_obj_set_style_bg_color(s_tile_bg[i], lv_color_hex(0xEEF3EA), 0);
-        lv_obj_set_style_bg_opa(s_tile_bg[i], LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(s_tile_bg[i], 1, 0);
-        lv_obj_set_style_border_color(s_tile_bg[i], lv_color_hex(0xD9E2D5), 0);
-        lv_obj_remove_flag(s_tile_bg[i], LV_OBJ_FLAG_SCROLLABLE);
-
         s_tile_img[i] = lv_image_create(s_canvas);
         lv_obj_set_size(s_tile_img[i], TILE_SIZE, TILE_SIZE);
         lv_obj_remove_flag(s_tile_img[i], LV_OBJ_FLAG_SCROLLABLE);
@@ -916,7 +973,16 @@ static void map_ui_create(void)
     s_position_label = create_label(s_root, &lv_font_montserrat_14, lv_color_hex(0xE8FFF4));
     lv_obj_set_width(s_position_label, MAP_SP_W - 48);
     lv_obj_set_style_text_align(s_position_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_position_label, LV_ALIGN_BOTTOM_MID, 0, -22);
+    lv_obj_align(s_position_label, LV_ALIGN_BOTTOM_MID, 0, -18);
+    lv_obj_set_style_bg_color(s_position_label,lv_color_hex(0x07100C),0);
+    lv_obj_set_style_bg_opa(s_position_label,LV_OPA_70,0);
+    // Keep the required attribution in a single line under the source badge.
+    lv_obj_t *credit=create_label(s_root,&lv_font_montserrat_14,lv_color_white());
+    lv_label_set_text(credit,"Copyright OpenStreetMap contributors");
+    lv_obj_set_style_bg_color(credit,lv_color_hex(0x07100C),0);
+    lv_obj_set_style_bg_opa(credit,LV_OPA_COVER,0);
+    lv_obj_set_style_pad_hor(credit,5,0);
+    lv_obj_align(credit,LV_ALIGN_TOP_LEFT,32,64);
 
     int32_t zoom_cx = MAP_SP_W - 70;
     create_map_control(s_root, zoom_cx, MAP_SP_H / 2 - 110, 82, "+", 5);
@@ -943,6 +1009,7 @@ void map_ui_set_zoom(uint8_t zoom)
     }
     zoom = (uint8_t)zoom_value;
     if(s_zoom != zoom) {
+        s_last_motion=millis();
         s_zoom = zoom;
         s_last_center_x = INT32_MIN;
         s_last_center_y = INT32_MIN;
@@ -963,6 +1030,7 @@ void map_ui_pan_by_pixels(int32_t dx, int32_t dy)
     }
 
     s_follow_gps = false;
+    s_last_motion=millis();
     s_user_panned_map = true;
     double tile_x = lon_to_tile_x(s_center_lon, s_zoom);
     double tile_y = lat_to_tile_y(s_center_lat, s_zoom);
@@ -1121,7 +1189,7 @@ void map_ui_set_control_active(uint8_t control)
 
 bool map_ui_has_pending_redraw(void)
 {
-    return s_pending_redraw;
+    return s_pending_redraw || osm_complete() || (s_next_fetch && (int32_t)(millis()-s_next_fetch)>=0);
 }
 
 bool map_ui_has_urgent_redraw(void)
@@ -1154,6 +1222,35 @@ static bool map_card_ready(){
     return false;
 }
 
+// Keep OSM and the user's QGIS data in different key spaces. Consume
+// results on the LVGL thread, never write into a buffer being drawn or read by SD.
+static void collect_osm(){
+    char key[28];
+    uint16_t *pixels=nullptr;
+    bool cached=false;
+    if(!osm_take(key,&pixels,&cached)) return;
+    if(!pixels){
+        strlcpy(s_osm_failed[s_failure_idx++%9],key,sizeof key);
+        return;
+    }
+    s_from_disk=cached;
+    int victim=find_tile_cache_victim();
+    if(victim>=0){
+        free(s_tile_cache_rgb565[victim]);
+        s_tile_cache_rgb565[victim]=reinterpret_cast<uint8_t*>(pixels);
+        pixels=nullptr;
+        snprintf(s_tile_cache_keys[victim],28,"@%.26s",key);
+        s_tile_cache_used[victim]=++s_tile_cache_clock;
+    }
+    free(pixels);
+}
+
+static bool osm_failed_recently(const char *key){
+    if(!osm_backoff()) return false;
+    for(auto &failed:s_osm_failed) if(!strcmp(key,failed)) return true;
+    return false;
+}
+
 void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
 {
     s_last_gps_data = gps_data;
@@ -1175,6 +1272,16 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
         lv_obj_set_pos(s_root, x, y);
     }
 
+    collect_osm();
+    const bool online=ges_show_type==7 && osm_wifi_ready();
+    if(online!=s_was_online){
+        clear_missing_tile_cache();
+        memset(s_osm_failed,0,sizeof s_osm_failed);
+        s_was_online=online;
+    }
+    char candidate[28]{};
+    int best=INT32_MAX;
+    const bool moving=millis()-s_last_motion<180;
     bool mounted = map_card_ready();
     if(mounted != s_last_mounted) {
         ESP_LOGI(TAG, "SD mounted state changed: %d", mounted ? 1 : 0);
@@ -1210,7 +1317,7 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
     int32_t center_px_x = (int32_t)((tile_x_f - floor(tile_x_f)) * TILE_SIZE);
     int32_t center_px_y = (int32_t)((tile_y_f - floor(tile_y_f)) * TILE_SIZE);
 
-    if(!gps_valid && s_follow_gps && mounted) {
+    if(!online && !gps_valid && s_follow_gps && mounted) {
         char default_path[MAP_SD_TILE_PATH_MAX];
         if(MAP_UI_USE_RGB565_TILES) {
             snprintf(default_path, sizeof(default_path), MAP_SD_RGB565_TILE_PATH_FORMAT,
@@ -1245,22 +1352,59 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
     bool more_tiles_pending = false;
     bool processed_slots[9] = {};
 
-    for(int32_t row = -1; row <= 1; row++) {
-        for(int32_t col = -1; col <= 1; col++) {
+    const int order[]={0,-1,1};
+    for(int row:order) {
+        for(int col:order) {
             int32_t idx = (row + 1) * 3 + (col + 1);
             int32_t tile_x = center_tile_x + col;
             int32_t tile_y = center_tile_y + row;
             int32_t draw_x = MAP_SP_W / 2 - center_px_x + col * TILE_SIZE;
             int32_t draw_y = MAP_SP_H / 2 - center_px_y + row * TILE_SIZE;
 
-            lv_obj_set_pos(s_tile_bg[idx], draw_x, draw_y);
             lv_obj_set_pos(s_tile_img[idx], draw_x, draw_y);
 
             char key[28];
             snprintf(key, sizeof(key), "%u/%ld/%ld", (unsigned)s_zoom,
                      (long)tile_x, (long)tile_y);
 
-            if(tile_x < 0 || tile_y < 0 || tile_x > max_tile || tile_y > max_tile || !mounted) {
+            bool valid=tile_x>=0 && tile_y>=0 && tile_x<=max_tile && tile_y<=max_tile;
+            bool onscreen=draw_x<MAP_SP_W && draw_y<MAP_SP_H &&
+                          draw_x+TILE_SIZE>0 && draw_y+TILE_SIZE>0;
+            char low_key[28];
+            snprintf(low_key,sizeof low_key,"~%.26s",key);
+            if(online && valid && onscreen){
+                char osm_key[28];
+                snprintf(osm_key,sizeof osm_key,"@%.26s",key);
+                if(!strcmp(s_tile_keys[idx],osm_key)){
+                    processed_slots[idx]=true;
+                    continue;
+                }
+                int cache=find_cached_tile(osm_key);
+                if(cache>=0){
+                    auto state=s_tile_load_state[idx].load();
+                    if(state==TILE_LOAD_QUEUED || state==TILE_LOAD_LOADING){
+                        more_tiles_pending=true;
+                        processed_slots[idx]=true;
+                        continue;
+                    }
+                    if(restore_tile_cache_to_slot(cache,idx,osm_key)){
+                        processed_slots[idx]=true;
+                        continue;
+                    }
+                }
+                int dx=draw_x+TILE_SIZE/2-MAP_SP_W/2,dy=draw_y+TILE_SIZE/2-MAP_SP_H/2;
+                int score=dx*dx+dy*dy;
+                // Start the centre request as soon as the view settles.
+                // A short grace period lets the SD slot finish mounting.
+                static uint32_t first_frame=millis();
+                bool checked=mounted || millis()-first_frame>350;
+                if(!checked) more_tiles_pending=true;
+                if(checked && score<best && !osm_active(key) && !osm_failed_recently(key)){
+                    best=score;
+                    strlcpy(candidate,key,sizeof candidate);
+                }
+            }
+            if(!valid || !mounted || !onscreen) {
                 lv_obj_add_flag(s_tile_img[idx], LV_OBJ_FLAG_HIDDEN);
                 s_tile_keys[idx][0] = '\0';
                 s_tile_source[idx] = '\0';
@@ -1268,6 +1412,10 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                 continue;
             }
 
+            if(!strcmp(s_tile_keys[idx],low_key)){
+                processed_slots[idx]=true;
+                continue;
+            }
             if(center_changed || strcmp(s_tile_keys[idx], key) != 0) {
                 bool loaded = false;
 
@@ -1275,11 +1423,13 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                     const char * loaded_key = s_tile_load_keys[idx];
                     if(s_tile_load_result[idx] && loaded_key[0] != '\0') {
                         remember_tile_cache_from_slot(idx, loaded_key);
-                        if(strcmp(loaded_key, key) == 0) {
+                        bool disk=loaded_key[0]=='@';
+                        if((disk && online && !strcmp(loaded_key+1,key)) || !strcmp(loaded_key,key) || !strcmp(loaded_key,low_key)) {
+                            if(disk) s_from_disk=true;
                             prepare_rgb565_tile_dsc(idx);
                             lv_image_cache_drop(&s_tile_dsc[idx]);
                             lv_image_set_src(s_tile_img[idx], &s_tile_dsc[idx]);
-                            snprintf(s_tile_keys[idx], sizeof(s_tile_keys[idx]), "%s", key);
+                            snprintf(s_tile_keys[idx], sizeof(s_tile_keys[idx]), "%s", loaded_key);
                             s_tile_source[idx] = 'R';
                             lv_obj_remove_flag(s_tile_img[idx], LV_OBJ_FLAG_HIDDEN);
                             loaded = true;
@@ -1289,6 +1439,7 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                         remember_missing_tile_key(loaded_key);
                     }
                     s_tile_load_state[idx] = TILE_LOAD_IDLE;
+                    if(online) more_tiles_pending=true;
                 }
 
                 if(loaded) {
@@ -1324,6 +1475,11 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                     continue;
                 }
 
+                int low=find_cached_tile(low_key);
+                if(low>=0 && restore_tile_cache_to_slot(low,idx,low_key)){
+                    processed_slots[idx]=true;
+                    continue;
+                }
                 lv_obj_add_flag(s_tile_img[idx], LV_OBJ_FLAG_HIDDEN);
                 s_tile_keys[idx][0] = '\0';
                 s_tile_source[idx] = '\0';
@@ -1399,8 +1555,20 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
         }
     }
 
+    s_next_fetch=0;
+    if(online && candidate[0] && !osm_backoff()){
+        if(moving) s_next_fetch=s_last_motion+180;
+        else {
+            osm_request(candidate);
+            s_next_fetch=millis()+500;
+        }
+    }
     bool override_active = status_override_active();
-    lv_label_set_text_fmt(s_title_label, "z%u", (unsigned)s_zoom);
+    static int shown_zoom=-1;
+    if(shown_zoom!=s_zoom){
+        lv_label_set_text_fmt(s_title_label,"z%u",(unsigned)s_zoom);
+        shown_zoom=s_zoom;
+    }
     if(override_active) {
         lv_obj_set_style_text_color(s_status_label, lv_color_hex(0xFFF2A8), 0);
         lv_label_set_text(s_status_label, s_status_override);
@@ -1413,21 +1581,40 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                               MAP_UI_USE_RGB565_TILES ? "RGB565" : "JPG");
     }
     else {
-        lv_obj_set_style_text_color(s_status_label, lv_color_hex(0xFFF2A8), 0);
         int visible=0;
         for(auto *img:s_tile_img) if(!lv_obj_has_flag(img,LV_OBJ_FLAG_HIDDEN)) ++visible;
-        if(!mounted && !s_tile_load_task) lv_label_set_text(s_status_label,"SD worker unavailable");
-        else if(!mounted) lv_label_set_text_fmt(s_status_label,"SD: %s",map_sd_last_error());
-        else if(!s_tile_load_task) lv_label_set_text(s_status_label,"Tile worker unavailable");
-        else if(!visible) lv_label_set_text(s_status_label,more_tiles_pending?"Loading tiles...":"No tiles here");
-        else lv_label_set_text_fmt(s_status_label, "Offline  Z%u", (unsigned)s_zoom);
+        int previews=0;
+        for(auto &key:s_tile_keys) if(key[0]=='~') ++previews;
+        int osm_count=0;
+        for(auto &key:s_tile_keys) if(key[0]=='@') ++osm_count;
+        static int last_osm_count=-1;
+        if(osm_count!=last_osm_count){
+            ESP_LOGI(TAG,"OSM visible=%d total=%d Wi-Fi=%d",osm_count,visible,online);
+            last_osm_count=osm_count;
+        }
+        char status[64];
+        if(online && osm_count){
+            snprintf(status,sizeof status,"%s%s",s_from_disk?"OSM cache":"OSM",previews?" + preview":osm_count<visible?" + SD":"");
+        }else if(previews) strlcpy(status,online && !osm_backoff()?"Preview / Loading OSM":"SD preview",sizeof status);
+        else if(online && !osm_backoff()) strlcpy(status,visible?"SD / Loading OSM":"Loading OSM...",sizeof status);
+        else if(online) strlcpy(status,visible?"SD / OSM unavailable":"OSM unavailable",sizeof status);
+        else if(!s_tile_load_task) strlcpy(status,"Tile worker unavailable",sizeof status);
+        else if(!mounted) snprintf(status,sizeof status,"SD: %s",map_sd_last_error());
+        else if(!visible) strlcpy(status,more_tiles_pending?"Loading tiles...":"No tiles here",sizeof status);
+        else snprintf(status,sizeof status,"Offline  Z%u",(unsigned)s_zoom);
+        if(strcmp(status,lv_label_get_text(s_status_label))){
+            lv_obj_set_style_text_color(s_status_label,lv_color_hex(osm_count?0x92F6B0:0xFFF2A8),0);
+            lv_label_set_text(s_status_label,status);
+        }
         static int previous=-1;
         if(previous!=visible){
             ESP_LOGI(TAG,"z%u visible=%d mounted=%d pending=%d",(unsigned)s_zoom,visible,mounted,more_tiles_pending);
             previous=visible;
         }
     }
-    lv_label_set_text_fmt(s_position_label, "%.5f, %.5f", lat, lon);
+    char pos[48];
+    snprintf(pos,sizeof pos,"%.5f, %.5f",lat,lon);
+    if(strcmp(pos,lv_label_get_text(s_position_label))) lv_label_set_text(s_position_label,pos);
     update_gps_marker_position(gps_data,
                                tile_x_f * (double)TILE_SIZE,
                                tile_y_f * (double)TILE_SIZE,
