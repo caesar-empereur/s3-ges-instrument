@@ -20,6 +20,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_io.h"
 #include "../gesture/gesture-lvgl.h"
+#include "../gesture/horizon-draw-lvgl.h"
 #include "fps-monitor.h"
 #include "../refresh/refresh-data.h"
 #include "../configui/configlvgl.h"
@@ -175,22 +176,44 @@ static bool on_sent(esp_lcd_panel_io_handle_t,esp_lcd_panel_io_event_data_t*,voi
     xSemaphoreGiveFromISR(sent,&wake);
     return wake==pdTRUE;
 }
+// The previous canvas is reused by the renderer immediately, so track
+// the last panel contents independently of the two PSRAM canvases.
+static bool full_present=true;
+static horizon_tiles_t presented;
 static void stream_frame(const uint16_t *frame){
+    static_assert(rows==12);
+    const auto *tiles=gesture_tiles_for(frame);
     int64_t start=esp_timer_get_time();
+    int n=0;
     for(int y=0;y<480;y+=rows){
-        uint16_t *dst=dma[(y/rows)&1];
-        const uint32_t *src=(const uint32_t*)(frame+y*480);
-        uint32_t *out=(uint32_t*)dst;
-        #pragma GCC unroll 8
-        for(int i=0;i<480*rows/2;i++){
-            uint32_t x=src[i];
-            out[i]=((x&0xff00ff00u)>>8)|((x&0x00ff00ffu)<<8);
+        int left=0,right=480,r=y/rows;
+        if(!full_present && tiles && tiles->groups==presented.groups){
+            uint32_t same=(tiles->sky[r]&presented.sky[r])|
+                          (tiles->ground[r]&presented.ground[r]);
+            uint32_t dirty=~same & 0x3fffffff;
+            if(!dirty) continue;
+            left=16*__builtin_ctz(dirty);
+            right=16*(32-__builtin_clz(dirty));
         }
-        if(y) xSemaphoreTake(sent,portMAX_DELAY);
-        ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(panel,0,y,480,y+rows,dst));
+        int width=right-left;
+        uint16_t *dst=dma[n&1];
+        uint32_t *out=(uint32_t*)dst;
+        for(int line=0;line<rows;line++){
+            const uint32_t *src=(const uint32_t*)(frame+(y+line)*480+left);
+            #pragma GCC unroll 8
+            for(int i=0;i<width/2;i++){
+                uint32_t x=src[i];
+                *out++=((x&0xff00ff00u)>>8)|((x&0x00ff00ffu)<<8);
+            }
+        }
+        if(n) xSemaphoreTake(sent,portMAX_DELAY);
+        ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(panel,left,y,right,y+rows,dst));
+        n++;
     }
-    xSemaphoreTake(sent,portMAX_DELAY);
-    fps_monitor_frame_presented(esp_timer_get_time()-start);
+    if(n) xSemaphoreTake(sent,portMAX_DELAY);
+    if(tiles) presented=*tiles;
+    full_present=!tiles;
+    if(n) fps_monitor_frame_presented(esp_timer_get_time()-start);
 }
 static void panel_worker(void*){
     const uint16_t *frame;
@@ -221,6 +244,7 @@ void lvgl_set_external_present(bool active){
         xSemaphoreTake(idle,portMAX_DELAY);
         xSemaphoreGive(idle);
     }
+    if(active) full_present=true;
     direct=active;
     battery_ui_set_direct_present(active);
     // A hidden canvas does not stop LVGL's system layer (FPS, etc.) from

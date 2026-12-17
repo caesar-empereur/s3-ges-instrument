@@ -8,14 +8,9 @@
 
 #define HORIZON_DEG_TO_RAD 0.01745329251994329577f
 
-/*
- * 双核并行填充：天地背景约占姿态页绘制时间的 40%（整屏写 PSRAM）。
- * 背景圆按行分成上下两半，下半部分交给固定在 core 0 的辅助任务填充，
- * 主循环（core 1）同时填上半部分，两半都完成后再继续画刻度。
- * core 0 上平时只有送屏任务（大部分时间在等 PPA/VSYNC）和 IMU 采样任务。
- * 改成 0 恢复单核填充。
- */
-#define HORIZON_PARALLEL_FILL_ENABLED 1
+// Core 0 is already streaming QSPI and sampling the IMU. Avoid waiting
+// on it when restoring only the damaged tiles of the next canvas.
+#define HORIZON_PARALLEL_FILL_ENABLED 0
 #define HORIZON_WORKER_CORE 0
 // Let the panel worker start the next transfer before filling more rows.
 #define HORIZON_WORKER_PRIORITY 3
@@ -37,7 +32,18 @@ typedef struct {
     int32_t y_end;
 } horizon_job_t;
 
-static void fill_span(lv_layer_t * layer, int32_t y, int32_t x1, int32_t x2,
+static horizon_tiles_t *active_tiles;
+static bool reset_tiles;
+void horizon_begin(horizon_tiles_t *tiles, uint32_t groups)
+{
+    active_tiles=tiles;
+    if(tiles) {
+        reset_tiles=tiles->groups!=groups;
+        tiles->groups=groups;
+    }
+}
+
+static void fill_span_raw(lv_layer_t * layer, int32_t y, int32_t x1, int32_t x2,
                       uint16_t color)
 {
     /* 每条水平扫描线一次写入连续 RGB565 像素，减少逐像素函数调用开销。 */
@@ -67,6 +73,25 @@ static void fill_span(lv_layer_t * layer, int32_t y, int32_t x1, int32_t x2,
     }
     if(count > 0) {
         *(uint16_t *)pixel32 = color;
+    }
+}
+
+static void fill_span(lv_layer_t *layer,int y,int left,int right,uint16_t color)
+{
+    if(!active_tiles) {
+        fill_span_raw(layer,y,left,right,color);
+        return;
+    }
+    left=LV_MAX(left,0);
+    right=LV_MIN(right,479);
+    if(left>right) return;
+    uint32_t mask=active_tiles->redraw[y/12] & (~0u<<(left/16)) &
+                  ((2u<<(right/16))-1);
+    while(mask) {
+        int start=__builtin_ctz(mask);
+        int end=start+__builtin_ctz(~(mask>>start));
+        fill_span_raw(layer,y,LV_MAX(left,start*16),LV_MIN(right,end*16-1),color);
+        mask &= ~0u<<end;
     }
 }
 
@@ -179,6 +204,22 @@ void drawSkyGroudAngleByCircleLvgl(lv_layer_t * bgSprP, float pitch,
         return;
     }
 
+    if(active_tiles) {
+        // A linear horizon has its extrema at the corners of a tile.
+        float extent=7.5f*fabsf(nx)+5.5f*fabsf(ny)+.01f;
+        for(int r=0;r<40;r++){
+            uint32_t s=0,g=0;
+            for(int c=0;c<30;c++){
+                float dist=nx*(c*16+7.5f-center_x)+ny*(r*12+5.5f-center_y)-pitch_offset;
+                if(dist < -extent) s |= 1u<<c;
+                if(dist > extent) g |= 1u<<c;
+            }
+            horizon_tiles_t *t=active_tiles;
+            t->redraw[r]=reset_tiles ? ~0u : ~((s&t->sky[r])|(g&t->ground[r]));
+            t->sky[r]=s;
+            t->ground[r]=g;
+        }
+    }
     horizon_job_t job = {
         .layer = bgSprP,
         .center_x = center_x,
@@ -210,9 +251,4 @@ void drawSkyGroudAngleByCircleLvgl(lv_layer_t * bgSprP, float pitch,
 #endif
     horizon_fill_rows(&job);
 
-    /*
-     * 不在这里写回 Cache：直接送屏时 display_idf_present_external_frame_buffer()
-     * 会把整帧写回 PSRAM 再交给 PPA；LVGL 贴图时是 CPU 读取，也不需要写回。
-     * 原来这里每帧多写回一次约整屏大小的区域。
-     */
 }

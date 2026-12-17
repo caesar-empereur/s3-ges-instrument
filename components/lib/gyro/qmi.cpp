@@ -1,6 +1,6 @@
 #include "qmi.h"
 #include "qmi-diag.h"
-#include "fusion.h"
+#include "attitude-response.h"
 #include "flight-recorder.h"
 #include "../configui/config-save.h"
 #include "bsp/esp-bsp.h"
@@ -88,8 +88,10 @@ static void sample_task(void*){
         ESP_LOGE("QMI","WHO_AM_I failed");
         delay(1500);
     }
-    imu::Filter filter;
-    imu::TiltGravity tilt;
+    imu::GravityFusion fusion;
+    imu::AngleResponse response;
+    auto &filter=fusion.attitude;
+    Vec trim{};
     qmi_diag_t d={};
     d.initialized=true;
     uint32_t errors=0;
@@ -104,7 +106,7 @@ static void sample_task(void*){
         remount_requested=false;
         portEXIT_CRITICAL(&guard);
         if(reset){
-            tilt={};
+            fusion={}; response={}; trim={};
             axis=0;
             quiet=0;
             bias={};
@@ -129,7 +131,7 @@ static void sample_task(void*){
         // reads about +15 dps on X when motionless; an absolute 3 dps gate
         // before calibration would prevent it from ever acquiring a bias.
         constexpr int samples=240;
-        if(dt>.05f || fabsf(length-1)>.18f || g.norm()>35.f){
+        if(d.bias_ready || dt>.05f || fabsf(length-1)>.18f || g.norm()>35.f){
             quiet=0;
             d.rest_confirmed=false;
         }else{
@@ -145,7 +147,7 @@ static void sample_task(void*){
             acc_m2+=da.dot(a+mean_a*(-1));
             if(quiet==samples){
                 d.rest_confirmed=gyro_m2/samples<2.25f && acc_m2/samples<.0004f &&
-                    (!d.bias_ready || (mean_g+bias*(-1)).norm()<.65f);
+                    mean_a.norm()>.85f;
                 if(d.rest_confirmed && !d.bias_ready){
                     if(!axis){
                         axis=imu::screen_axis(imu::detect_up(mean_a), (4-turns)&3);
@@ -154,14 +156,14 @@ static void sample_task(void*){
                     if(axis){
                         bias=mean_g;
                         d.bias_ready=true;
-                        filter.align(imu::body(mean_a,axis));
+                        fusion.align(imu::body(mean_a,axis));
                         ESP_LOGI("QMI","up axis %d, gyro bias %.3f %.3f %.3f",axis,bias.x,bias.y,bias.z);
                     }
                 }
                 quiet=0;
             }
         }
-        if(d.bias_ready && (g+bias*(-1)).norm()>4.f) d.rest_confirmed=false;
+
         d.a[0]=a.x; d.a[1]=a.y; d.a[2]=a.z;
         d.g[0]=g.x; d.g[1]=g.y; d.g[2]=g.z;
         d.sample_count++;
@@ -170,20 +172,33 @@ static void sample_task(void*){
         data.attitude_status=1;
         // Live accelerometer preview even before the stationary window completes.
         int active_axis=axis ? axis : 2; // measured +Y up with upright text
-        Vec smooth=tilt.sample(a,dt);
-        if(!d.bias_ready && tilt.ready){
-            Vec v=filter.angles(imu::body(smooth,active_axis),false,turns);
+        bool clipped=false;
+        for(int i=1;i<=6;i++) if(abs((int)raw[i])>=32760) clipped=true;
+        if(!d.bias_ready && length>.1f && !clipped){
+            Vec v=response.sample(filter.angles(imu::body(a,active_axis),false,turns),dt,turns,g);
             data.roll_f=v.x; data.pitch_f=v.y;
             data.roll=lroundf(v.x); data.pitch=lroundf(v.y);
             data.attitude_float_valid=1;
         }
         if(d.bias_ready){
             Vec acc=imu::body(a,axis);
-            Vec rate=imu::body(g+bias*(-1),axis);
-            float kp=fabsf(length-1)<.09f?(d.rest_confirmed?3.f:.45f):0;
-            if(dt<.05f) filter.update(acc,rate,dt,kp);
-            else filter.align(acc);
-            Vec v=filter.angles(imu::body(smooth,axis),d.fusion_enabled,turns);
+            Vec rate=imu::body(g+bias*(-1),axis)+trim*(-1);
+            Vec residual{};
+            if(fusion.step(acc,rate,dt,(uint32_t)(now/1000),clipped,residual)){
+                trim=trim+residual;
+            }
+            d.rest_confirmed=fusion.long_rest.stationary;
+            float kp=d.fusion_enabled?fusion.kp:0;
+            Vec v;
+            if(d.fusion_enabled){
+                v=filter.angles({},true,turns);
+                response.rotation=4;
+            }else if(length>.1f && !clipped){
+                v=response.sample(filter.angles(acc,false,turns),dt,turns,rate);
+            }else{
+                v=response.value;
+                v.z=filter.angles({},true,turns).z;
+            }
             data.roll_f=v.x; data.pitch_f=v.y;
             data.roll=lroundf(v.x); data.pitch=lroundf(v.y);
             data.yaw=(360+lroundf(v.z))%360;

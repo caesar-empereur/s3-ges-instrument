@@ -3,6 +3,7 @@
 
 #include "gesture-ui-config.h"
 #include "horizon-draw-lvgl.h"
+#include "lvgl_private.h"
 #include "../BATTERY/battery-ui.h"
 #include "../BATTERY/battery-config.h"
 #include "../configui/config-save.h"
@@ -39,6 +40,34 @@ static void * bgSprAllHoriBufferLvgl;
 static void * gesCanvasBuffersLvgl[GES_CANVAS_BUFFER_COUNT];
 static uint8_t gesCanvasBufferCountLvgl;
 static uint8_t gesDrawBufferIndexLvgl;
+static horizon_tiles_t tiles[GES_CANVAS_BUFFER_COUNT];
+static horizon_tiles_t *drawing_tiles;
+const horizon_tiles_t *gesture_tiles_for(const uint16_t *frame)
+{
+    for(int i=0;i<GES_CANVAS_BUFFER_COUNT;i++)
+        if(frame==gesCanvasBuffersLvgl[i] && tiles[i].groups) return &tiles[i];
+    return NULL;
+}
+
+// Canvas tasks are queued until lv_canvas_finish_layer. Restore the previous
+// overlay on reuse and transfer both old and new footprints to the panel.
+static void mark_overlay(horizon_tiles_t *t,lv_layer_t *layer)
+{
+    for(lv_draw_task_t *task=layer->draw_task_head;task;task=task->next){
+        lv_area_t a=task->_real_area;
+        int x1=LV_MAX(0,LV_MAX(a.x1-2,task->clip_area.x1));
+        int x2=LV_MIN(479,LV_MIN(a.x2+2,task->clip_area.x2));
+        int y1=LV_MAX(0,LV_MAX(a.y1-2,task->clip_area.y1));
+        int y2=LV_MIN(479,LV_MIN(a.y2+2,task->clip_area.y2));
+        if(x1>x2 || y1>y2) continue;
+        uint32_t mask=(~0u<<(x1/16)) & ((2u<<(x2/16))-1);
+        for(int r=y1/12;r<=y2/12;r++){
+            t->sky[r]&=~mask;
+            t->ground[r]&=~mask;
+        }
+    }
+}
+
 static int16_t gesBufferBgTypeLvgl[GES_CANVAS_BUFFER_COUNT];
 static int32_t ges_x;
 static int32_t ges_y;
@@ -966,6 +995,7 @@ static void drawStaticOverlayLvgl(lv_layer_t * layer, uint32_t group_mask)
            (p->x < clip.x1 || p->x > clip.x2 || p->y < clip.y1 || p->y > clip.y2)) {
             continue;
         }
+        if(drawing_tiles && !(drawing_tiles->redraw[p->y/12] & (1u<<(p->x/16)))) continue;
         uint16_t * pixel = base + p->offset;
         *pixel = p->alpha >= 252 ? p->color : blend_rgb565_fast(p->color, *pixel, p->alpha);
     }
@@ -1387,6 +1417,10 @@ static void drawGesturePageLvgl(int16_t bgType, const ges_data_t * data)
     }
     gesBufferBgTypeLvgl[gesDrawBufferIndexLvgl] = bgType;
 
+    drawing_tiles=NULL;
+    horizon_begin(NULL,0);
+    if(bgType!=2 || !gesDirectPresentLvgl || GES_SECTION_PROFILE_ENABLED)
+        tiles[gesDrawBufferIndexLvgl].groups=0;
     GES_PROF_BEGIN();
     lv_layer_t layer;
     lv_canvas_init_layer(bgSprAllHoriLvgl, &layer);
@@ -1396,6 +1430,28 @@ static void drawGesturePageLvgl(int16_t bgType, const ges_data_t * data)
     }
     else {
 
+        /*
+         * 固定不变的元素：横滚刻度、LNAV/ANAV、SPD/ALT、航向三角、单位文字、无定位时的 GPS 标题。
+         * 背景画完后直接从缓存混进 canvas，按当前单位设置和定位状态选择要画的组。
+         */
+        const bool use_knot = gesture_use_knot();
+        const bool use_feet = gesture_use_feet();
+        const bool gps_fix = data->gps_fix_valid != 0;
+        uint32_t static_groups = (1U << STATIC_GROUP_ALWAYS) |
+            (1U << (use_knot ? STATIC_GROUP_UNIT_KNOT : STATIC_GROUP_UNIT_KMH)) |
+            (1U << (use_feet ? STATIC_GROUP_UNIT_FEET : STATIC_GROUP_UNIT_METER));
+        if(!gps_fix) {
+            static_groups |= 1U << STATIC_GROUP_GPS_NOFIX;
+        }
+        int32_t air_speed_value = use_knot ? data->air_speed_kont : data->air_speed;
+        int32_t altitude_value = use_feet ? data->altitude_feet : data->altitude;
+        bool zero_tapes = bgType == 2 && air_speed_value == 0 && altitude_value == 0 &&
+                          TWO_SP_SCALE_LINE_COLOR_LV == TWO_SP_SCALE_TEXT_COLOR_LV;
+        if(zero_tapes) static_groups |= 1U << STATIC_GROUP_ZERO_TAPES;
+        if(bgType==2 && gesDirectPresentLvgl && !GES_SECTION_PROFILE_ENABLED){
+            drawing_tiles=&tiles[gesDrawBufferIndexLvgl];
+            horizon_begin(drawing_tiles,static_groups);
+        }
         if(bgType == 2) {
             drawSkyGroudAngleByCircleLvgl(
                 &layer, ges_pitch_deg(data), ges_roll_deg(data), ALL_HORI_SP_RADIUS_LV,
@@ -1417,25 +1473,9 @@ static void drawGesturePageLvgl(int16_t bgType, const ges_data_t * data)
 
         GES_PROF_MARK(&layer, GES_PROF_BG);
 
-        /*
-         * 固定不变的元素：横滚刻度、LNAV/ANAV、SPD/ALT、航向三角、单位文字、无定位时的 GPS 标题。
-         * 背景画完后直接从缓存混进 canvas，按当前单位设置和定位状态选择要画的组。
-         */
-        const bool use_knot = gesture_use_knot();
-        const bool use_feet = gesture_use_feet();
-        const bool gps_fix = data->gps_fix_valid != 0;
-        uint32_t static_groups = (1U << STATIC_GROUP_ALWAYS) |
-            (1U << (use_knot ? STATIC_GROUP_UNIT_KNOT : STATIC_GROUP_UNIT_KMH)) |
-            (1U << (use_feet ? STATIC_GROUP_UNIT_FEET : STATIC_GROUP_UNIT_METER));
-        if(!gps_fix) {
-            static_groups |= 1U << STATIC_GROUP_GPS_NOFIX;
-        }
-        int32_t air_speed_value = use_knot ? data->air_speed_kont : data->air_speed;
-        int32_t altitude_value = use_feet ? data->altitude_feet : data->altitude;
-        bool zero_tapes = bgType == 2 && air_speed_value == 0 && altitude_value == 0 &&
-                          TWO_SP_SCALE_LINE_COLOR_LV == TWO_SP_SCALE_TEXT_COLOR_LV;
-        if(zero_tapes) static_groups |= 1U << STATIC_GROUP_ZERO_TAPES;
+        horizon_begin(NULL,0);
         drawStaticOverlayLvgl(&layer, static_groups);
+        drawing_tiles=NULL;
         bool cached_zero_tapes = zero_tapes && static_overlay_ready();
         GES_PROF_MARK(&layer, GES_PROF_STATIC);
 
@@ -1541,6 +1581,8 @@ static void drawGesturePageLvgl(int16_t bgType, const ges_data_t * data)
         battery_ui_draw(&layer, &frameBatteryStatus, battery_x, battery_y);
     }
 
+    if(tiles[gesDrawBufferIndexLvgl].groups)
+        mark_overlay(&tiles[gesDrawBufferIndexLvgl],&layer);
     lv_canvas_finish_layer(bgSprAllHoriLvgl, &layer);
     GES_PROF_MARK(NULL, GES_PROF_MISC);
     GES_PROF_END_FRAME();

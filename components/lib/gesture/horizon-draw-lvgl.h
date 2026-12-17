@@ -8,6 +8,13 @@
 extern "C" {
 #endif
 
+// Two bit planes per 12-line band. A bit covers 16 pixels horizontally.
+// Both clear means the tile contains graphics or the horizon boundary.
+typedef struct {
+    uint32_t sky[40], ground[40], redraw[40], groups;
+} horizon_tiles_t;
+const horizon_tiles_t *gesture_tiles_for(const uint16_t *frame);
+void horizon_begin(horizon_tiles_t *tiles, uint32_t groups);
 #define HORIZON_LVGL_SKY_COLOR 0x008080
 #define HORIZON_LVGL_GROUND_COLOR 0x964B00
 
