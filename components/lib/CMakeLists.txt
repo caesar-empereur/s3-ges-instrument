@@ -1,0 +1,64 @@
+include("${CMAKE_CURRENT_LIST_DIR}/font/app-font-sources.cmake")
+
+idf_component_register(
+
+    SRCS 
+    ${APP_FONT_SRCS}
+    "font/inclinometer-digits-72.c"
+
+    "button/button.cpp"
+
+    "BATTERY/battery-ui.c"
+    "brand/brand-splash.cpp"
+    "brand/brand-logo-images.c"
+    "i18n/i18n.c"
+    "i18n/i18n-generated.c"
+    "configui/configlvgl.c"
+    "configui/config-save.c"
+    "configui/sd-browser-ui.c"
+
+
+    "gesture/compass-lvgl.c"
+    "gesture/gesture-lvgl.c"
+    "gesture/attitude-alarm.c"
+    "gesture/gesture-fps.c"
+    "gesture/horizon-draw-lvgl.c"
+    "speed/speed-ui.c"
+    "map/map-sd.cpp"
+    "map/sd-browser.cpp"
+    "map/map-ui.cpp"
+
+    "lvgl/lvgl-display-init.cpp"
+    "lvgl/fps-monitor.c"
+
+
+    "refresh/refresh-data.cpp"
+
+
+    "BATTERY/battery.c"
+    "audio/beeper.c"
+    "gyro/flight-recorder.cpp"
+
+    "wireless/wifi-station.cpp"
+    "wireless/bluetooth.cpp"
+
+
+    "gyro/qmi.cpp"
+    INCLUDE_DIRS "."
+    REQUIRES waveshare__esp32_s3_touch_amoled_2_16 esp_lcd_touch 
+	arduino-esp32 
+	lvgl
+	esp_lcd
+	esp_adc
+	esp_driver_gpio
+	esp_driver_i2c
+	esp_driver_i2s
+	esp_driver_ledc
+	esp_mm
+	fatfs
+	nvs_flash
+	esp_wifi
+	esp_netif
+	esp_event
+	bt
+)

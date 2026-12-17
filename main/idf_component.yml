@@ -1,0 +1,5 @@
+dependencies:
+  espressif/arduino-esp32: "3.3.8"
+  waveshare/esp32_s3_touch_amoled_2_16: "2.0.1"
+  lvgl/lvgl: "~9.4.0"
+  idf: ">=5.5,<5.6"

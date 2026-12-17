@@ -1,0 +1,2006 @@
+#include "configlvgl.h"
+#include "config-lvgl-ui.h"
+#include "core/lv_obj_scroll_private.h"
+#include "config-save.h"
+#include "sd-browser-ui.h"
+#include "../font/app-font.h"
+#include "../gyro/qmi-diag.h"
+#include "../gyro/attitude-zero.h"
+#include "../gyro/flight-recorder-control.h"
+
+#include "../gesture/attitude-alarm.h"
+#include "../i18n/i18n.h"
+#include "../audio/audio.h"
+#include "../refresh/refresh-data.h"
+#include "../lvgl/fps-monitor.h"
+#include "esp_err.h"
+#include "bsp/display.h"
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "../lvgl/lvgl-display-init.h"
+
+#define CONFIG_MENU_COUNT 15
+#define CONFIG_CATEGORY_COUNT 4
+/* Center the selected row, with one well-spaced neighbour above and below. */
+#define CONFIG_MENU_GAP (CONFIG_SCREEN_H / 3)
+#define CONFIG_MENU_CENTER_Y (CONFIG_SCREEN_H / 2)
+// Keep a 4-pixel aligned viewport around the widest button. LVGL
+// invalidates this whole object on every scroll, including empty margins.
+#define CONFIG_MENU_VIEW_W ((CONFIG_MENU_ACTIVE_W + 3) & ~3)
+#define CONFIG_MENU_VIEW_Y 0
+#define CONFIG_MENU_VIEW_H CONFIG_SCREEN_H
+#define CONFIG_MENU_ANIM_MS 160
+#define CONFIG_MENU_ANIM_MAX_MS 210
+#define CONFIG_TOP_HOTSPOT 72
+#define CONFIG_LEFT_HOTSPOT_W 80
+#define CONFIG_RETURN_SWIPE_MIN 48
+#define CONFIG_SUB_OPTION_GAP 18
+#define CONFIG_SUB_LIST_H (CONFIG_SUB_OPTION_SLOT_H * 2 + CONFIG_SUB_OPTION_GAP)
+#define CONFIG_SUB_LIST3_H (CONFIG_SUB_OPTION_SLOT_H * 3 + CONFIG_SUB_OPTION_GAP * 2)
+#define CONFIG_PRESSURE_KEYPAD_X 40
+#define CONFIG_PRESSURE_KEYPAD_Y 215
+#define CONFIG_PRESSURE_KEYPAD_W 390
+#define CONFIG_PRESSURE_KEYPAD_H 244
+#define CONFIG_PRESSURE_KEY_W 123
+#define CONFIG_PRESSURE_KEY_H 55
+#define CONFIG_PRESSURE_KEY_GAP_X 10
+#define CONFIG_PRESSURE_KEY_GAP_Y 8
+
+static const lv_font_t * config_font(void)
+{
+    return &app_font_28;
+}
+
+typedef struct {
+    i18n_text_id_t title_id;
+    const char * icon;
+    uint32_t icon_color;
+    uint32_t bg_color;
+    lv_obj_t ** screen;
+    void (*init)(void);
+} config_menu_item_t;
+
+static lv_obj_t * config_main_screen;
+static lv_obj_t * unit_screen;
+static lv_obj_t * speed_range_screen;
+static lv_obj_t * language_screen;
+static lv_obj_t * sound_screen;
+static lv_obj_t * screen_setting_screen;
+static lv_obj_t * attitude_zero_screen;
+static lv_obj_t * fps_display_screen;
+static lv_obj_t * battery_display_screen;
+static lv_obj_t * rotation_screen;
+static lv_obj_t * rotation_list;
+static lv_obj_t * brightness_screen;
+static lv_obj_t * brightness_slider;
+static lv_obj_t * brightness_label;
+static lv_obj_t * battery_display_list;
+static lv_obj_t * attitude_fusion_screen;
+static lv_obj_t * attitude_fusion_list;
+static lv_obj_t * gyro_record_screen;
+static lv_obj_t * gyro_record_button, * gyro_record_button_label;
+static lv_obj_t * gyro_record_status_label, * gyro_record_details_label;
+static lv_timer_t * gyro_record_timer;
+static lv_obj_t * gyro_link_screen;
+static lv_obj_t * alarm_screen;
+static lv_obj_t * sd_browser_screen;
+static lv_obj_t * pitch_slider, * roll_slider;
+static lv_obj_t * alarm_enable_switch;
+static lv_obj_t * pitch_value_label, * roll_value_label;
+
+static lv_obj_t * gyro_link_status_label;
+static lv_obj_t * gyro_link_data_label;
+static lv_obj_t * gyro_link_log_label;
+static lv_timer_t * gyro_link_timer;
+
+static lv_obj_t * attitude_angle_labels[3];
+static lv_obj_t * attitude_zero_status;
+static lv_timer_t * attitude_zero_timer;
+
+static lv_obj_t * menu_list;
+static lv_obj_t * menu_spacer;
+static lv_obj_t * menu_buttons[CONFIG_MENU_COUNT];
+static lv_obj_t * menu_icon_circles[CONFIG_MENU_COUNT];
+static lv_obj_t * menu_icon_labels[CONFIG_MENU_COUNT];
+static lv_obj_t * menu_text_labels[CONFIG_MENU_COUNT];
+static lv_obj_t * pressure_input;
+static lv_obj_t * sound_volume_slider;
+static lv_obj_t * unit_speed_list;
+static lv_obj_t * unit_altitude_list;
+static lv_obj_t * speed_range_list;
+static lv_obj_t * language_list;
+static lv_obj_t * sound_beep_enable_list;
+static lv_obj_t * fps_display_list;
+static lv_obj_t * sound_volume_panel;
+static lv_obj_t * sound_volume_value_label;
+
+static bool pressure_input_editing = false;
+static int selected_menu = 0;
+/* -1 is the category overview; otherwise rows are the category's items. */
+static int current_category = -1;
+static int selected_category = 0;
+static int category_selection[CONFIG_CATEGORY_COUNT];
+static int selected_child_control = 0;
+static bool menu_snap_animating = false;
+static bool language_refresh_pending = false;
+static int pending_snap_menu = -1;
+static bool return_swipe_active = false;
+static lv_point_t return_swipe_start;
+
+typedef enum {
+    CONFIG_ACTIVE_MAIN = 0,
+    CONFIG_ACTIVE_UNIT,
+    CONFIG_ACTIVE_SPEED_RANGE,
+    CONFIG_ACTIVE_LANGUAGE,
+    CONFIG_ACTIVE_SOUND,
+    CONFIG_ACTIVE_PRESSURE,
+    CONFIG_ACTIVE_ATTITUDE_ZERO,
+    CONFIG_ACTIVE_ATTITUDE_FUSION,
+    CONFIG_ACTIVE_FPS_DISPLAY,  /* 顺序必须和 menu_items 一致：CONFIG_ACTIVE_UNIT + 菜单序号 */
+    CONFIG_ACTIVE_GYRO_LINK,
+    CONFIG_ACTIVE_ALARM,
+    CONFIG_ACTIVE_SD_BROWSER,
+    CONFIG_ACTIVE_GYRO_RECORD,
+    CONFIG_ACTIVE_BATTERY_DISPLAY,
+    CONFIG_ACTIVE_BRIGHTNESS,
+    CONFIG_ACTIVE_ROTATION
+} config_active_screen_t;
+
+static config_active_screen_t active_config_screen = CONFIG_ACTIVE_MAIN;
+
+static void unit_screen_init(void);
+static void speed_range_screen_init(void);
+static void language_screen_init(void);
+static void sound_screen_init(void);
+static void screen_setting_screen_init(void);
+static void attitude_zero_screen_init(void);
+static void fps_display_screen_init(void);
+static void battery_display_screen_init(void);
+static void brightness_screen_init(void);
+static void rotation_screen_init(void);
+static void apply_brightness(int value, bool commit);
+static void attitude_fusion_screen_init(void);
+static void gyro_link_screen_init(void);
+static void gyro_record_screen_init(void);
+static void alarm_screen_init(void);
+static void sd_browser_screen_init(void);
+static void update_menu_selection(void);
+static void refresh_language_async(void * user_data);
+static void update_sound_volume_label(uint8_t volume);
+static void set_active_config_screen(config_active_screen_t screen);
+static void show_menu_level(int category);
+static void animate_menu_level(int category);
+static void run_main_return_action(bool wait_release);
+static void run_child_return_action(bool wait_release);
+
+static config_menu_item_t menu_items[CONFIG_MENU_COUNT] = {
+    {I18N_MENU_UNIT_SETTINGS, LV_SYMBOL_SETTINGS, 0x2F80ED, 0x5B9DF5, &unit_screen, unit_screen_init},
+    {I18N_MENU_SPEED_RANGE, LV_SYMBOL_SETTINGS, 0x2563EB, 0x60A5FA, &speed_range_screen, speed_range_screen_init},
+    {I18N_MENU_LANGUAGE_SETTINGS, LV_SYMBOL_KEYBOARD, 0x219653, 0x49B76E, &language_screen, language_screen_init},
+    {I18N_MENU_SOUND_SETTINGS, LV_SYMBOL_AUDIO, 0x0E7490, 0x22D3EE, &sound_screen, sound_screen_init},
+    {I18N_MENU_PRESSURE_SETTINGS, LV_SYMBOL_IMAGE, 0x7C3AED, 0x9B6BE8, &screen_setting_screen, screen_setting_screen_init},
+    {I18N_MENU_ATTITUDE_ZERO, LV_SYMBOL_GPS, 0x0891B2, 0x22D3EE, &attitude_zero_screen, attitude_zero_screen_init},
+    {I18N_MENU_ATTITUDE_FUSION, LV_SYMBOL_SHUFFLE, 0x2563EB, 0x60A5FA, &attitude_fusion_screen, attitude_fusion_screen_init},
+    {I18N_MENU_FPS_DISPLAY, LV_SYMBOL_EYE_OPEN, 0x16A34A, 0x4ADE80, &fps_display_screen, fps_display_screen_init},
+    {I18N_MENU_GYRO_LINK, LV_SYMBOL_LOOP, 0xDB2777, 0xF472B6, &gyro_link_screen, gyro_link_screen_init},
+    {I18N_MENU_ALARM_SETTINGS, LV_SYMBOL_WARNING, 0xDC2626, 0xF87171, &alarm_screen, alarm_screen_init},
+    {I18N_MENU_SD_BROWSER, LV_SYMBOL_DIRECTORY, 0xB7791F, 0xFACC15, &sd_browser_screen, sd_browser_screen_init},
+    {I18N_MENU_GYRO_RECORD, LV_SYMBOL_SAVE, 0xDC2626, 0xF87171, &gyro_record_screen, gyro_record_screen_init},
+    {I18N_MENU_BATTERY_DISPLAY, LV_SYMBOL_BATTERY_FULL, 0x16A34A, 0x4ADE80, &battery_display_screen, battery_display_screen_init},
+    {I18N_MENU_BRIGHTNESS, LV_SYMBOL_TINT, 0xE99C19, 0xFFE187, &brightness_screen, brightness_screen_init},
+    {I18N_MENU_ROTATION, LV_SYMBOL_REFRESH, 0x0284C7, 0x67E8F9, &rotation_screen, rotation_screen_init},
+};
+
+typedef struct {
+    config_menu_item_t menu;
+    uint8_t count;
+    /* Values are leaf IDs: CONFIG_ACTIVE_UNIT + item index. */
+    config_active_screen_t items[6];
+} config_category_t;
+
+static const config_category_t categories[CONFIG_CATEGORY_COUNT] = {
+    {{I18N_MENU_SYSTEM, LV_SYMBOL_SETTINGS, 0x219653, 0, NULL, NULL},
+#if APP_BATTERY_ENABLED
+     6,
+#else
+     5,
+#endif
+     {CONFIG_ACTIVE_LANGUAGE, CONFIG_ACTIVE_SOUND, CONFIG_ACTIVE_BRIGHTNESS, CONFIG_ACTIVE_ROTATION, CONFIG_ACTIVE_FPS_DISPLAY,
+      CONFIG_ACTIVE_BATTERY_DISPLAY}},
+    {{I18N_MENU_INSTRUMENTS, LV_SYMBOL_GPS, 0x2563EB, 0, NULL, NULL}, 4,
+     {CONFIG_ACTIVE_UNIT, CONFIG_ACTIVE_SPEED_RANGE, CONFIG_ACTIVE_PRESSURE, CONFIG_ACTIVE_ALARM}},
+    {{I18N_MENU_SENSORS, LV_SYMBOL_REFRESH, 0xE14D2A, 0, NULL, NULL}, 3,
+     {CONFIG_ACTIVE_ATTITUDE_ZERO, CONFIG_ACTIVE_ATTITUDE_FUSION, CONFIG_ACTIVE_GYRO_LINK}},
+    {{I18N_MENU_RECORDS_FILES, LV_SYMBOL_DIRECTORY, 0xB7791F, 0, NULL, NULL}, 2,
+     {CONFIG_ACTIVE_GYRO_RECORD, CONFIG_ACTIVE_SD_BROWSER}},
+};
+
+static int visible_menu_count(void)
+{
+    return current_category < 0 ? CONFIG_CATEGORY_COUNT : categories[current_category].count;
+}
+
+static const config_menu_item_t * visible_menu_item(int index)
+{
+    if(current_category < 0) return &categories[index].menu;
+    return &menu_items[categories[current_category].items[index] - CONFIG_ACTIVE_UNIT];
+}
+
+static void set_obj_bg(lv_obj_t * obj, uint32_t color, uint8_t opa)
+{
+    lv_obj_set_style_bg_color(obj, lv_color_hex(color), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(obj, opa, LV_PART_MAIN | LV_STATE_DEFAULT);
+}
+
+static void prepare_config_root(lv_obj_t * screen)
+{
+    lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(screen, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(screen, 0, 0);
+    lv_obj_set_style_pad_all(screen, 0, 0);
+}
+
+static void set_label_font(lv_obj_t * label, uint32_t color)
+{
+    lv_obj_set_style_text_font(label, config_font(), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_color(label, lv_color_hex(color), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_opa(label, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
+}
+
+static lv_obj_t * create_label(lv_obj_t * parent, const char * text, uint32_t color)
+{
+    lv_obj_t * label = lv_label_create(parent);
+    lv_label_set_text(label, text);
+    lv_obj_set_width(label, lv_pct(100));
+    lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    set_label_font(label, color);
+    lv_obj_center(label);
+    return label;
+}
+
+/*
+ * 菜单按钮都画在纯黑背景上，半透明颜色可以提前算成等效的不透明颜色：
+ * 画出来的效果一样，但软件绘制时不用逐像素做透明混合，滚动更快。
+ * fg 以 opa 透明度叠在 bg 上的结果。
+ */
+static lv_color_t menu_mix_color(uint32_t fg, lv_color_t bg, uint8_t opa)
+{
+    return lv_color_mix(lv_color_hex(fg), bg, opa);
+}
+
+static void apply_menu_style(int index)
+{
+    lv_obj_t * btn = menu_buttons[index];
+    bool active = (index == selected_menu);
+    int width = active ? CONFIG_MENU_ACTIVE_W : CONFIG_MENU_INACTIVE_W;
+    int height = active ? CONFIG_MENU_ACTIVE_H : CONFIG_MENU_INACTIVE_H;
+    int icon_size = active ? 58 : 42;
+    lv_obj_set_size(btn, width, height);
+    lv_obj_set_x(btn, (CONFIG_MENU_VIEW_W - width) / 2);
+    lv_obj_set_y(btn, CONFIG_MENU_CENTER_Y + index * CONFIG_MENU_GAP - height / 2);
+    lv_obj_set_style_radius(btn, active ? 34 : 26, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_pad_all(btn, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+    /* 原来是半透明底色 + 半透明边框叠在黑底上，这里换成等效的不透明颜色。 */
+    lv_color_t btn_bg = menu_mix_color(
+        active ? CONFIG_MENU_ACTIVE_BG_COLOR : CONFIG_MENU_INACTIVE_BG_COLOR,
+        lv_color_hex(CONFIG_MAIN_BG_COLOR),
+        active ? CONFIG_MENU_ACTIVE_BG_OPA : CONFIG_MENU_INACTIVE_BG_OPA);
+    lv_obj_set_style_bg_color(btn, btn_bg, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_grad_dir(btn, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(btn, active ? 2 : 1, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_color(btn,
+                                  menu_mix_color(CONFIG_MENU_ACTIVE_BG_COLOR, btn_bg, active ? 190 : 95),
+                                  LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_opa(btn, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
+    // Selection is indicated by size and color without a blurred shadow.
+    lv_obj_set_style_shadow_width(btn, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+
+    lv_obj_t * icon_circle = menu_icon_circles[index];
+    lv_obj_set_size(icon_circle, icon_size, icon_size);
+    lv_obj_align(icon_circle, LV_ALIGN_LEFT_MID, active ? 10 : 8, 0);
+    lv_obj_set_style_radius(icon_circle, LV_RADIUS_CIRCLE, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_pad_all(icon_circle, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_color_t icon_bg = menu_mix_color(visible_menu_item(index)->icon_color, btn_bg, active ? 78 : 46);
+    lv_obj_set_style_bg_color(icon_circle, icon_bg, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(icon_circle, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(icon_circle, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_color(icon_circle,
+                                  menu_mix_color(visible_menu_item(index)->icon_color, icon_bg, active ? 150 : 90),
+                                  LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_opa(icon_circle, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
+
+    lv_obj_t * icon = menu_icon_labels[index];
+    lv_obj_set_style_text_color(icon, lv_color_hex(visible_menu_item(index)->icon_color), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_opa(icon, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_font(icon, LV_FONT_DEFAULT, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_center(icon);
+
+    lv_obj_t * label = menu_text_labels[index];
+    lv_obj_set_style_text_font(label, config_font(), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_color(label, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_opa(label, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
+    int label_x = active ? 82 : 60;
+    lv_obj_set_width(label, width - label_x - 10);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_align(label, LV_ALIGN_LEFT_MID, label_x, 0);
+}
+
+static void menu_scroll_anim_cb(void * obj, int32_t y)
+{
+    lv_obj_t * menu = (lv_obj_t *)obj;
+    // LV_EVENT_SCROLL already updates the selection.
+    lv_obj_scroll_by_raw(menu, 0, lv_obj_get_scroll_y(menu) - y);
+}
+
+static void menu_scroll_anim_completed_cb(lv_anim_t * anim)
+{
+    (void)anim;
+    menu_snap_animating = false;
+    if(pending_snap_menu >= 0) {
+        pending_snap_menu = -1;
+        update_menu_selection();
+    }
+}
+
+static int get_nearest_menu_index(void)
+{
+    int scroll_y = lv_obj_get_scroll_y(menu_list);
+    int nearest = 0;
+    int best = 0x7fffffff;
+
+    for(int i = 0; i < visible_menu_count(); i++) {
+        int target = i * CONFIG_MENU_GAP;
+        int diff = scroll_y > target ? scroll_y - target : target - scroll_y;
+        if(diff < best) {
+            best = diff;
+            nearest = i;
+        }
+    }
+
+    return nearest;
+}
+
+static void set_menu_selection(int index, bool force)
+{
+    if(index < 0) index = 0;
+    if(index >= visible_menu_count()) index = visible_menu_count() - 1;
+    if(!force && selected_menu == index) {
+        return;
+    }
+
+    int previous = selected_menu;
+    selected_menu = index;
+    if(force || previous < 0 || previous >= visible_menu_count()) {
+        for(int i = 0; i < visible_menu_count(); i++) {
+            apply_menu_style(i);
+        }
+        return;
+    }
+    /* 滚动中选中项变化时只重设前后两个按钮的样式，其余按钮样式没变，不必全部重算布局。 */
+    apply_menu_style(previous);
+    apply_menu_style(index);
+}
+
+// Size and label position follow distance to the centre. A change of
+// selection must not move each side of the card abruptly in a single frame.
+static void update_menu_selection(void)
+{
+    int y = lv_obj_get_scroll_y(menu_list);
+    set_menu_selection(get_nearest_menu_index(), false);
+    for(int i = 0; i < visible_menu_count(); ++i) {
+        int d = LV_ABS(y - i * CONFIG_MENU_GAP);
+        int t = LV_MAX(0, CONFIG_MENU_GAP - d);
+        int w = CONFIG_MENU_INACTIVE_W + (CONFIG_MENU_ACTIVE_W - CONFIG_MENU_INACTIVE_W) * t / CONFIG_MENU_GAP;
+        int h = CONFIG_MENU_INACTIVE_H + (CONFIG_MENU_ACTIVE_H - CONFIG_MENU_INACTIVE_H) * t / CONFIG_MENU_GAP;
+        lv_obj_t *btn = menu_buttons[i];
+        if(lv_obj_get_style_width(btn, LV_PART_MAIN) == w &&
+           lv_obj_get_style_height(btn, LV_PART_MAIN) == h) continue;
+        lv_obj_set_size(btn, w, h);
+        lv_obj_set_pos(btn, (CONFIG_MENU_VIEW_W - w) / 2, CONFIG_MENU_CENTER_Y + i * CONFIG_MENU_GAP - h / 2);
+        lv_obj_set_style_radius(btn, 26 + 8 * t / CONFIG_MENU_GAP, 0);
+        int icon = 42 + 16 * t / CONFIG_MENU_GAP;
+        lv_obj_set_size(menu_icon_circles[i], icon, icon);
+        lv_obj_align(menu_icon_circles[i], LV_ALIGN_LEFT_MID, 8 + 2 * t / CONFIG_MENU_GAP, 0);
+        int x = 60 + 22 * t / CONFIG_MENU_GAP;
+        lv_obj_set_width(menu_text_labels[i], w - x - 10);
+        lv_obj_align(menu_text_labels[i], LV_ALIGN_LEFT_MID, x, 0);
+    }
+}
+
+static void scroll_menu_to(int index, lv_anim_enable_t anim)
+{
+    if(index < 0) index = 0;
+    if(index >= visible_menu_count()) index = visible_menu_count() - 1;
+    int target_y = index * CONFIG_MENU_GAP;
+    int current_y = lv_obj_get_scroll_y(menu_list);
+
+    lv_anim_delete(menu_list, menu_scroll_anim_cb);
+
+    if(anim == LV_ANIM_OFF) {
+        menu_snap_animating = false;
+        pending_snap_menu = -1;
+        set_menu_selection(index, true);
+        lv_obj_scroll_to_y(menu_list, target_y, LV_ANIM_OFF);
+        return;
+    }
+
+    if(current_y == target_y) {
+        menu_snap_animating = false;
+        pending_snap_menu = -1;
+        set_menu_selection(index, true);
+        return;
+    }
+
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, menu_list);
+    lv_anim_set_values(&a, current_y, target_y);
+    int distance = current_y > target_y ? current_y - target_y : target_y - current_y;
+    int duration = CONFIG_MENU_ANIM_MS + distance / 8;
+    if(duration > CONFIG_MENU_ANIM_MAX_MS) {
+        duration = CONFIG_MENU_ANIM_MAX_MS;
+    }
+    lv_anim_set_duration(&a, duration);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&a, menu_scroll_anim_cb);
+    lv_anim_set_completed_cb(&a, menu_scroll_anim_completed_cb);
+    menu_snap_animating = true;
+    pending_snap_menu = index;
+    lv_anim_start(&a);
+}
+
+static void top_down_return_event(lv_event_t * e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+
+    if(code == LV_EVENT_GESTURE && lv_indev_get_gesture_dir(lv_indev_active()) == LV_DIR_BOTTOM) {
+        lv_event_stop_bubbling(e);
+        if(active_config_screen == CONFIG_ACTIVE_MAIN) run_main_return_action(true);
+        else run_child_return_action(true);
+    }
+}
+
+static int32_t abs_i32(int32_t value)
+{
+    return value < 0 ? -value : value;
+}
+
+static void run_main_return_action(bool wait_release)
+{
+    audio_beep_play();
+    lvgl_ignore_gfx_gesture_until_release();
+    if(wait_release) {
+        lv_indev_wait_release(lv_indev_active());
+    }
+    if(current_category >= 0) animate_menu_level(-1);
+    else show_gesture();
+}
+
+static void run_child_return_action(bool wait_release)
+{
+    audio_beep_play();
+    lvgl_ignore_gfx_gesture_until_release();
+    if(wait_release) {
+        lv_indev_wait_release(lv_indev_active());
+    }
+    set_active_config_screen(CONFIG_ACTIVE_MAIN);
+    lv_screen_load_anim(config_main_screen, LV_SCR_LOAD_ANIM_MOVE_RIGHT, 160, 0, false);
+    scroll_menu_to(selected_menu, LV_ANIM_OFF);
+}
+
+static bool return_swipe_release_detected(void)
+{
+    if(!return_swipe_active) {
+        return false;
+    }
+
+    lv_point_t point;
+    lv_indev_get_point(lv_indev_active(), &point);
+    return_swipe_active = false;
+
+    int32_t dx = point.x - return_swipe_start.x;
+    int32_t dy = point.y - return_swipe_start.y;
+    return abs_i32(dx) >= CONFIG_RETURN_SWIPE_MIN && abs_i32(dx) > abs_i32(dy);
+}
+
+static bool horizontal_gesture_detected(void)
+{
+    lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
+    return dir == LV_DIR_RIGHT || dir == LV_DIR_LEFT;
+}
+
+static void left_right_return_event(lv_event_t * e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+
+    if(code == LV_EVENT_PRESSED) {
+        lv_indev_get_point(lv_indev_active(), &return_swipe_start);
+        return_swipe_active = true;
+    }
+    else if(code == LV_EVENT_GESTURE && horizontal_gesture_detected()) {
+        lv_event_stop_bubbling(e);
+        return_swipe_active = false;
+        run_child_return_action(true);
+    }
+    else if((code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) && return_swipe_release_detected()) {
+        lv_event_stop_bubbling(e);
+        run_child_return_action(false);
+    }
+}
+
+static void main_right_return_event(lv_event_t * e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+
+    if(code == LV_EVENT_PRESSED) {
+        lv_indev_get_point(lv_indev_active(), &return_swipe_start);
+        return_swipe_active = true;
+    }
+    else if(code == LV_EVENT_GESTURE && horizontal_gesture_detected()) {
+        lv_event_stop_bubbling(e);
+        return_swipe_active = false;
+        run_main_return_action(true);
+    }
+    else if((code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) && return_swipe_release_detected()) {
+        lv_event_stop_bubbling(e);
+        run_main_return_action(false);
+    }
+}
+
+static lv_obj_t * add_top_return_hotspot(lv_obj_t * screen)
+{
+    lv_obj_t * hotspot = lv_obj_create(screen);
+    lv_obj_remove_style_all(hotspot);
+    lv_obj_set_size(hotspot, CONFIG_SCREEN_W, CONFIG_TOP_HOTSPOT);
+    lv_obj_align(hotspot, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_add_flag(hotspot, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(hotspot, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(hotspot, top_down_return_event, LV_EVENT_ALL, NULL);
+    return hotspot;
+}
+
+static void add_left_return_hotspot(lv_obj_t * screen)
+{
+    lv_obj_t * hotspot = lv_obj_create(screen);
+    lv_obj_remove_style_all(hotspot);
+    lv_obj_set_size(hotspot, CONFIG_LEFT_HOTSPOT_W, CONFIG_SCREEN_H - CONFIG_TOP_HOTSPOT);
+    lv_obj_align(hotspot, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_add_flag(hotspot, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(hotspot, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(hotspot, left_right_return_event, LV_EVENT_ALL, NULL);
+    lv_obj_move_foreground(hotspot);
+}
+
+static void add_physical_left_return_hotspot(lv_obj_t * screen, lv_event_cb_t event_cb)
+{
+    lv_obj_t * hotspot = lv_obj_create(screen);
+    lv_obj_remove_style_all(hotspot);
+    lv_obj_set_size(hotspot, CONFIG_LEFT_HOTSPOT_W, SCREEN_H);
+    lv_obj_align(hotspot, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_add_flag(hotspot, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(hotspot, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(hotspot, event_cb, LV_EVENT_ALL, NULL);
+    lv_obj_move_foreground(hotspot);
+}
+
+static void enable_child_gesture_bubble(lv_obj_t * obj)
+{
+    uint32_t child_count = lv_obj_get_child_count(obj);
+    for(uint32_t i = 0; i < child_count; i++) {
+        lv_obj_t * child = lv_obj_get_child(obj, i);
+        lv_obj_add_flag(child, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_add_flag(child, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        enable_child_gesture_bubble(child);
+    }
+}
+
+static void enable_screen_right_return(lv_obj_t * screen)
+{
+    enable_child_gesture_bubble(screen);
+    lv_obj_add_event_cb(screen, left_right_return_event, LV_EVENT_ALL, NULL);
+}
+
+static void main_scroll_event(lv_event_t * e)
+{
+    /* The outgoing menu remains alive until its slide animation finishes. */
+    if(lv_event_get_target(e) != menu_list) return;
+    lv_event_code_t code = lv_event_get_code(e);
+
+    if(code == LV_EVENT_SCROLL_BEGIN) {
+        lv_anim_delete(menu_list, menu_scroll_anim_cb);
+        menu_snap_animating = false;
+        pending_snap_menu = -1;
+        return;
+    }
+
+    if(code == LV_EVENT_SCROLL) {
+        // Preserve the full drag distance, including coalesced touch samples.
+        update_menu_selection();
+        return;
+    }
+
+    if(code == LV_EVENT_SCROLL_END && !menu_snap_animating) {
+        int nearest = get_nearest_menu_index();
+        int target_y = nearest * CONFIG_MENU_GAP;
+        int scroll_y = lv_obj_get_scroll_y(menu_list);
+        int diff = scroll_y > target_y ? scroll_y - target_y : target_y - scroll_y;
+        if(diff > 2) {
+            scroll_menu_to(nearest, LV_ANIM_ON);
+        }
+        else {
+            update_menu_selection();
+        }
+    }
+}
+
+static void open_selected_menu(void)
+{
+    /* A key confirm during snapping opens the highlighted destination. */
+    if(pending_snap_menu >= 0) scroll_menu_to(pending_snap_menu, LV_ANIM_OFF);
+    if(current_category < 0) {
+        animate_menu_level(selected_menu);
+        return;
+    }
+    const config_menu_item_t * item = visible_menu_item(selected_menu);
+    lv_obj_t ** target = item->screen;
+    if(*target == NULL) {
+        item->init();
+    }
+    set_active_config_screen(categories[current_category].items[selected_menu]);
+    lv_screen_load_anim(*target, LV_SCR_LOAD_ANIM_MOVE_LEFT, 160, 0, false);
+}
+
+static void main_menu_click_event(lv_event_t * e)
+{
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED) {
+        return;
+    }
+
+    audio_beep_play();
+    int index = (int)(intptr_t)lv_event_get_user_data(e);
+    if(index != selected_menu || pending_snap_menu >= 0) {
+        scroll_menu_to(index, LV_ANIM_ON);
+        return;
+    }
+    scroll_menu_to(index, LV_ANIM_OFF);
+    open_selected_menu();
+}
+
+static lv_obj_t * create_option_label(lv_obj_t * parent, const char * text, int x, int y)
+{
+    lv_obj_t * box = lv_obj_create(parent);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_size(box, CONFIG_SUB_LABEL_W, CONFIG_SUB_LABEL_H);
+    lv_obj_set_pos(box, x, y);
+    lv_obj_set_style_radius(box, 12, LV_PART_MAIN | LV_STATE_DEFAULT);
+    set_obj_bg(box, CONFIG_SUB_LABEL_BG_COLOR, CONFIG_SUB_LABEL_BG_OPA);
+    lv_obj_set_style_border_width(box, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_color(box, lv_color_hex(0x2D58A6), LV_PART_MAIN | LV_STATE_DEFAULT);
+    create_label(box, text, 0xFFFFFF);
+    return box;
+}
+
+static void apply_option_list_style(lv_obj_t * list, int selected)
+{
+    int option_count = (int)lv_obj_get_child_count(list);
+    for(int i = 0; i < option_count; i++) {
+        lv_obj_t * item = lv_obj_get_child(list, i);
+        bool active = (i == selected);
+        int width = active ? CONFIG_SUB_OPTION_ACTIVE_W : CONFIG_SUB_OPTION_INACTIVE_W;
+        int height = active ? CONFIG_SUB_OPTION_ACTIVE_H : CONFIG_SUB_OPTION_INACTIVE_H;
+        lv_obj_set_size(item, width, height);
+        lv_obj_set_pos(item,
+                       (CONFIG_SUB_OPTION_SLOT_W - width) / 2,
+                       i * (CONFIG_SUB_OPTION_SLOT_H + CONFIG_SUB_OPTION_GAP)
+                       + (CONFIG_SUB_OPTION_SLOT_H - height) / 2);
+        set_obj_bg(item,
+                   active ? CONFIG_SUB_OPTION_ACTIVE_BG_COLOR : CONFIG_SUB_OPTION_INACTIVE_BG_COLOR,
+                   active ? CONFIG_SUB_OPTION_ACTIVE_BG_OPA : CONFIG_SUB_OPTION_INACTIVE_BG_OPA);
+        lv_obj_set_style_border_width(item, active ? 2 : 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_border_color(item, lv_color_hex(0xE9FFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_border_opa(item, active ? 230 : 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_shadow_width(item, active ? 10 : 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_shadow_color(item, lv_color_hex(CONFIG_SUB_OPTION_ACTIVE_BG_COLOR), LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_shadow_opa(item, active ? 90 : 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_text_opa(lv_obj_get_child(item, 0), active ? 255 : 150, LV_PART_MAIN | LV_STATE_DEFAULT);
+    }
+}
+
+static void set_option_value(lv_obj_t * list, config_save_item_t config_item, uint8_t value);
+
+static void option_item_event(lv_event_t * e)
+{
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED) {
+        return;
+    }
+
+    audio_beep_play();
+    lv_obj_t * item = lv_event_get_target(e);
+    lv_obj_t * list = lv_obj_get_parent(item);
+    intptr_t event_data = (intptr_t)lv_event_get_user_data(e);
+    config_save_item_t config_item = (config_save_item_t)(event_data >> 8);
+    uint8_t selected = (uint8_t)(event_data & 0xff);
+    set_option_value(list, config_item, selected);
+}
+
+static lv_obj_t * create_option_item(lv_obj_t * parent, const char * text, int y,
+                                     config_save_item_t config_item, int index)
+{
+    lv_obj_t * item = lv_button_create(parent);
+    lv_obj_remove_style_all(item);
+    lv_obj_set_size(item, CONFIG_SUB_OPTION_INACTIVE_W, CONFIG_SUB_OPTION_INACTIVE_H);
+    lv_obj_set_pos(item, 0, y);
+    lv_obj_set_style_radius(item, 10, LV_PART_MAIN | LV_STATE_DEFAULT);
+    create_label(item, text, 0xFFFFFF);
+    intptr_t event_data = ((intptr_t)config_item << 8) | index;
+    lv_obj_add_event_cb(item, option_item_event, LV_EVENT_ALL, (void *)event_data);
+    return item;
+}
+
+static lv_obj_t * create_option_list(lv_obj_t * parent, const char * option_a, const char * option_b,
+                                     int x, int y, config_save_item_t config_item)
+{
+    lv_obj_t * list = lv_obj_create(parent);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_size(list, CONFIG_SUB_OPTION_SLOT_W, CONFIG_SUB_LIST_H);
+    lv_obj_set_pos(list, x, y);
+    lv_obj_remove_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
+
+    create_option_item(list, option_a, 0, config_item, 0);
+    create_option_item(list, option_b, CONFIG_SUB_OPTION_SLOT_H + CONFIG_SUB_OPTION_GAP, config_item, 1);
+    apply_option_list_style(list, config_save_get(config_item));
+    return list;
+}
+
+static lv_obj_t * create_three_option_list(lv_obj_t * parent,
+                                           const char * option_a,
+                                           const char * option_b,
+                                           const char * option_c,
+                                           int x, int y,
+                                           config_save_item_t config_item)
+{
+    lv_obj_t * list = lv_obj_create(parent);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_size(list, CONFIG_SUB_OPTION_SLOT_W, CONFIG_SUB_LIST3_H);
+    lv_obj_set_pos(list, x, y);
+    lv_obj_remove_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
+
+    create_option_item(list, option_a, 0, config_item, 0);
+    create_option_item(list, option_b, CONFIG_SUB_OPTION_SLOT_H + CONFIG_SUB_OPTION_GAP, config_item, 1);
+    create_option_item(list, option_c, (CONFIG_SUB_OPTION_SLOT_H + CONFIG_SUB_OPTION_GAP) * 2,
+                       config_item, 2);
+    apply_option_list_style(list, config_save_get(config_item));
+    return list;
+}
+
+static void apply_button_focus(lv_obj_t * obj, bool focused)
+{
+    if(obj == NULL) {
+        return;
+    }
+
+    lv_obj_set_style_outline_width(obj, focused ? 4 : 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_outline_color(obj, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_outline_opa(obj, focused ? 230 : 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_outline_pad(obj, focused ? 6 : 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+}
+
+static int child_control_count(void)
+{
+    if(active_config_screen == CONFIG_ACTIVE_GYRO_RECORD) return 1;
+    if(active_config_screen == CONFIG_ACTIVE_ALARM) return 3;
+
+    if(active_config_screen == CONFIG_ACTIVE_UNIT) {
+        return 2;
+    }
+    if(active_config_screen == CONFIG_ACTIVE_LANGUAGE ||
+       active_config_screen == CONFIG_ACTIVE_SPEED_RANGE ||
+       active_config_screen == CONFIG_ACTIVE_ROTATION ||
+       active_config_screen == CONFIG_ACTIVE_BRIGHTNESS ||
+       active_config_screen == CONFIG_ACTIVE_FPS_DISPLAY ||
+       active_config_screen == CONFIG_ACTIVE_BATTERY_DISPLAY ||
+       active_config_screen == CONFIG_ACTIVE_ATTITUDE_FUSION) {
+        return 1;
+    }
+    if(active_config_screen == CONFIG_ACTIVE_SOUND) {
+        return 2;
+    }
+    return 0;
+}
+
+static lv_obj_t * child_focus_obj(int index)
+{
+    if(active_config_screen == CONFIG_ACTIVE_ROTATION) return rotation_list;
+    if(active_config_screen == CONFIG_ACTIVE_BRIGHTNESS) return brightness_slider;
+    if(active_config_screen == CONFIG_ACTIVE_GYRO_RECORD) return gyro_record_button;
+    if(active_config_screen == CONFIG_ACTIVE_ALARM)
+        return index == 0 ? alarm_enable_switch : index == 1 ? pitch_slider : roll_slider;
+
+    if(active_config_screen == CONFIG_ACTIVE_UNIT) {
+        return index == 0 ? unit_speed_list : unit_altitude_list;
+    }
+    if(active_config_screen == CONFIG_ACTIVE_LANGUAGE) {
+        return language_list;
+    }
+    if(active_config_screen == CONFIG_ACTIVE_SPEED_RANGE) {
+        return speed_range_list;
+    }
+
+    if(active_config_screen == CONFIG_ACTIVE_FPS_DISPLAY) {
+        return fps_display_list;
+    }
+    if(active_config_screen == CONFIG_ACTIVE_BATTERY_DISPLAY) {
+        return battery_display_list;
+    }
+    if(active_config_screen == CONFIG_ACTIVE_ATTITUDE_FUSION) {
+        return attitude_fusion_list;
+    }
+    if(active_config_screen == CONFIG_ACTIVE_SOUND) {
+        return index == 0 ? sound_volume_panel : sound_beep_enable_list;
+    }
+    return NULL;
+}
+
+static void update_child_button_focus(void)
+{
+    int count = child_control_count();
+    for(int i = 0; i < count; i++) {
+        apply_button_focus(child_focus_obj(i), i == selected_child_control);
+    }
+}
+
+static void set_active_config_screen(config_active_screen_t screen)
+{
+    active_config_screen = screen;
+    selected_child_control = 0;
+    update_child_button_focus();
+}
+
+static void set_option_value(lv_obj_t * list, config_save_item_t config_item, uint8_t value)
+{
+    uint8_t previous = config_save_get(config_item);
+    if(config_item == CONFIG_SAVE_ROTATION) {
+        if(lvgl_set_screen_rotation(value)) apply_option_list_style(list, value);
+        return;
+    }
+    if(config_save_set(config_item, value)) {
+        apply_option_list_style(list, value);
+        if(config_item == CONFIG_SAVE_BEEP_ENABLE) {
+            audio_set_enabled(value != 0);
+        }
+        if(config_item == CONFIG_SAVE_FPS_DISPLAY) {
+            fps_monitor_set_visible(value == FPS_DISPLAY_ON);
+        }
+        if(config_item == CONFIG_SAVE_LANGUAGE && previous != value) {
+            i18n_set_language((i18n_language_t)value);
+            if(!language_refresh_pending) {
+                language_refresh_pending = true;
+                lv_async_call(refresh_language_async, NULL);
+            }
+        }
+    }
+}
+
+static void adjust_focused_config_value(int direction)
+{
+    if(direction == 0) {
+        return;
+    }
+    if(active_config_screen == CONFIG_ACTIVE_ROTATION) {
+        int next = (config_save_get(CONFIG_SAVE_ROTATION) + direction + 4) % 4;
+        set_option_value(rotation_list, CONFIG_SAVE_ROTATION, next);
+        return;
+    }
+    if(active_config_screen == CONFIG_ACTIVE_BRIGHTNESS) {
+        apply_brightness(lv_slider_get_value(brightness_slider) + direction * 5, true);
+        return;
+    }
+
+    if(active_config_screen == CONFIG_ACTIVE_ALARM) {
+        if(active_config_screen == CONFIG_ACTIVE_ALARM && selected_child_control == 0) {
+            if(lv_obj_has_state(alarm_enable_switch, LV_STATE_CHECKED))
+                lv_obj_remove_state(alarm_enable_switch, LV_STATE_CHECKED);
+            else lv_obj_add_state(alarm_enable_switch, LV_STATE_CHECKED);
+            lv_obj_send_event(alarm_enable_switch, LV_EVENT_VALUE_CHANGED, NULL);
+            return;
+        }
+        {
+            lv_obj_t * slider = selected_child_control == 1 ? pitch_slider : roll_slider;
+
+            lv_slider_set_value(slider, lv_slider_get_value(slider) + direction, LV_ANIM_OFF);
+            lv_obj_send_event(slider, LV_EVENT_VALUE_CHANGED, NULL);
+            lv_obj_send_event(slider, LV_EVENT_RELEASED, NULL);
+        }
+        audio_beep_play();
+        return;
+    }
+
+    if(active_config_screen == CONFIG_ACTIVE_UNIT) {
+        config_save_item_t item = selected_child_control == 0 ? CONFIG_SAVE_SPEED_UNIT : CONFIG_SAVE_ALTITUDE_UNIT;
+        lv_obj_t * list = selected_child_control == 0 ? unit_speed_list : unit_altitude_list;
+        uint8_t value = config_save_get(item);
+        set_option_value(list, item, value == 0 ? 1 : 0);
+        audio_beep_play();
+        return;
+    }
+
+    if(active_config_screen == CONFIG_ACTIVE_SPEED_RANGE) {
+        int value = (int)config_save_get(CONFIG_SAVE_SPEED_RANGE) + direction;
+        if(value < SPEED_RANGE_240) {
+            value = SPEED_RANGE_960;
+        }
+        else if(value > SPEED_RANGE_960) {
+            value = SPEED_RANGE_240;
+        }
+        set_option_value(speed_range_list, CONFIG_SAVE_SPEED_RANGE, (uint8_t)value);
+        audio_beep_play();
+        return;
+    }
+
+    if(active_config_screen == CONFIG_ACTIVE_LANGUAGE) {
+        uint8_t value = config_save_get(CONFIG_SAVE_LANGUAGE);
+        set_option_value(language_list, CONFIG_SAVE_LANGUAGE, value == 0 ? 1 : 0);
+        audio_beep_play();
+        return;
+    }
+
+    if(active_config_screen == CONFIG_ACTIVE_FPS_DISPLAY) {
+        uint8_t value = config_save_get(CONFIG_SAVE_FPS_DISPLAY);
+        set_option_value(fps_display_list, CONFIG_SAVE_FPS_DISPLAY, value == 0 ? 1 : 0);
+        audio_beep_play();
+        return;
+    }
+
+    if(active_config_screen == CONFIG_ACTIVE_BATTERY_DISPLAY) {
+        uint8_t value = config_save_get(CONFIG_SAVE_BATTERY_DISPLAY);
+        set_option_value(battery_display_list, CONFIG_SAVE_BATTERY_DISPLAY, value == 0 ? 1 : 0);
+        audio_beep_play();
+        return;
+    }
+
+    if(active_config_screen == CONFIG_ACTIVE_ATTITUDE_FUSION) {
+        uint8_t value = config_save_get(CONFIG_SAVE_ATTITUDE_FUSION);
+        set_option_value(attitude_fusion_list, CONFIG_SAVE_ATTITUDE_FUSION, value == 0 ? 1 : 0);
+        audio_beep_play();
+        return;
+    }
+
+    if(active_config_screen == CONFIG_ACTIVE_SOUND) {
+        if(selected_child_control == 0 && sound_volume_slider != NULL) {
+            int32_t volume = lv_slider_get_value(sound_volume_slider) + direction * 5;
+            if(volume < 0) {
+                volume = CONFIG_BEEP_VOLUME_MIN;
+            }
+            if(volume > CONFIG_BEEP_VOLUME_MAX) {
+                volume = CONFIG_BEEP_VOLUME_MAX;
+            }
+            lv_slider_set_value(sound_volume_slider, volume, LV_ANIM_ON);
+            update_sound_volume_label((uint8_t)volume);
+            if(config_save_set(CONFIG_SAVE_BEEP_VOLUME, (uint8_t)volume)) {
+                audio_set_volume((uint8_t)volume);
+                audio_beep_play();
+            }
+            return;
+        }
+
+        uint8_t value = config_save_get(CONFIG_SAVE_BEEP_ENABLE);
+        set_option_value(sound_beep_enable_list, CONFIG_SAVE_BEEP_ENABLE, value == 0 ? 1 : 0);
+        audio_beep_play();
+    }
+}
+
+static lv_obj_t * create_input_box(lv_obj_t * parent, int x, int y)
+{
+    lv_obj_t * ta = lv_textarea_create(parent);
+    lv_textarea_set_one_line(ta, true);
+    lv_textarea_set_max_length(ta, 6);
+    lv_textarea_set_text(ta, "");
+    lv_textarea_set_placeholder_text(ta, "");
+    lv_obj_set_size(ta, CONFIG_SUB_OPTION_SLOT_W, CONFIG_SUB_LABEL_H);
+    lv_obj_set_pos(ta, x, y);
+    lv_obj_set_style_radius(ta, 10, LV_PART_MAIN | LV_STATE_DEFAULT);
+    set_obj_bg(ta, 0x9CA3AF, 92);
+    lv_obj_set_style_border_width(ta, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_color(ta, lv_color_hex(0xE5E7EB), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_opa(ta, 130, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_shadow_width(ta, 8, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_shadow_color(ta, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_shadow_opa(ta, 32, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_pad_all(ta, 10, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_font(ta, config_font(), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_color(ta, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_align(ta, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_color(ta, lv_color_hex(0x22C55E), LV_PART_CURSOR | LV_STATE_FOCUSED);
+    lv_obj_set_style_border_width(ta, 3, LV_PART_CURSOR | LV_STATE_FOCUSED);
+    lv_obj_set_style_border_side(ta, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR | LV_STATE_FOCUSED);
+    return ta;
+}
+
+static void pressure_key_event(lv_event_t * e)
+{
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED || pressure_input == NULL) {
+        return;
+    }
+
+    audio_beep_play();
+    const char * key = (const char *)lv_event_get_user_data(e);
+    if(key[0] >= '0' && key[0] <= '9') {
+        if(!pressure_input_editing) {
+            lv_textarea_set_text(pressure_input, "");
+            pressure_input_editing = true;
+        }
+        lv_textarea_add_char(pressure_input, key[0]);
+    }
+    else if(key[0] == 'D') {
+        pressure_input_editing = true;
+        lv_textarea_delete_char(pressure_input);
+    }
+    else if(key[0] == 'O') {
+        const char * text = lv_textarea_get_text(pressure_input);
+        uint32_t pressure_hpa = 0;
+        while(*text >= '0' && *text <= '9') {
+            pressure_hpa = pressure_hpa * 10U + (uint32_t)(*text - '0');
+            text++;
+        }
+        if(*text == '\0' && config_save_set_pressure(pressure_hpa)) {
+            pressure_input_editing = false;
+            lv_obj_clear_state(pressure_input, LV_STATE_FOCUSED);
+        }
+    }
+}
+
+static void update_sound_volume_label(uint8_t volume)
+{
+    if(sound_volume_value_label != NULL) {
+        lv_label_set_text_fmt(sound_volume_value_label, "%u", (unsigned)volume);
+    }
+}
+
+static uint8_t sound_volume_slider_value(void)
+{
+    int32_t value = sound_volume_slider != NULL ? lv_slider_get_value(sound_volume_slider) : 0;
+    if(value < 0) {
+        value = CONFIG_BEEP_VOLUME_MIN;
+    }
+    if(value > CONFIG_BEEP_VOLUME_MAX) {
+        value = CONFIG_BEEP_VOLUME_MAX;
+    }
+    return (uint8_t)value;
+}
+
+static void sound_volume_slider_event(lv_event_t * e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if(code == LV_EVENT_GESTURE) {
+        lv_event_stop_bubbling(e);
+        return;
+    }
+    if(code != LV_EVENT_VALUE_CHANGED &&
+       code != LV_EVENT_RELEASED &&
+       code != LV_EVENT_PRESS_LOST) {
+        return;
+    }
+    if(sound_volume_slider == NULL) {
+        return;
+    }
+
+    uint8_t volume = sound_volume_slider_value();
+    update_sound_volume_label(volume);
+
+    if(code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        if(config_save_set(CONFIG_SAVE_BEEP_VOLUME, volume)) {
+            audio_set_volume(volume);
+            audio_beep_play();
+        }
+    }
+}
+
+static lv_obj_t * create_key_button_ex(lv_obj_t * parent, const char * text, int x, int y, int w, int h,
+                                       const char * key, lv_event_cb_t event_cb)
+{
+    lv_obj_t * btn = lv_button_create(parent);
+    lv_obj_remove_style_all(btn);
+    lv_obj_set_size(btn, w, h);
+    lv_obj_set_pos(btn, x, y);
+    lv_obj_set_style_radius(btn, 10, LV_PART_MAIN | LV_STATE_DEFAULT);
+    set_obj_bg(btn, 0x111827, 220);
+    lv_obj_set_style_border_width(btn, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_color(btn, lv_color_hex(0xE9FFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_opa(btn, 220, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x22C55E), LV_PART_MAIN | LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, 255, LV_PART_MAIN | LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(btn, lv_color_hex(0x86EFAC), LV_PART_MAIN | LV_STATE_PRESSED);
+    lv_obj_set_style_border_opa(btn, 255, LV_PART_MAIN | LV_STATE_PRESSED);
+    lv_obj_set_style_shadow_width(btn, 14, LV_PART_MAIN | LV_STATE_PRESSED);
+    lv_obj_set_style_shadow_color(btn, lv_color_hex(0x22C55E), LV_PART_MAIN | LV_STATE_PRESSED);
+    lv_obj_set_style_shadow_opa(btn, 180, LV_PART_MAIN | LV_STATE_PRESSED);
+    create_label(btn, text, 0xFFFFFF);
+    lv_obj_add_event_cb(btn, event_cb, LV_EVENT_ALL, (void *)key);
+    return btn;
+}
+
+static lv_obj_t * create_key_button(lv_obj_t * parent, const char * text, int x, int y, int w, int h, const char * key)
+{
+    return create_key_button_ex(parent, text, x, y, w, h, key, pressure_key_event);
+}
+
+static void create_pressure_keypad(lv_obj_t * parent)
+{
+    lv_obj_t * panel = lv_obj_create(parent);
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_size(panel, CONFIG_PRESSURE_KEYPAD_W, CONFIG_PRESSURE_KEYPAD_H);
+    lv_obj_set_pos(panel, CONFIG_PRESSURE_KEYPAD_X, CONFIG_PRESSURE_KEYPAD_Y);
+
+    static const char * digit_keys[] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
+    for(int i = 0; i < 10; i++) {
+        int col = i % 3;
+        int row = i / 3;
+        create_key_button(panel, digit_keys[i],
+                          col * (CONFIG_PRESSURE_KEY_W + CONFIG_PRESSURE_KEY_GAP_X),
+                          row * (CONFIG_PRESSURE_KEY_H + CONFIG_PRESSURE_KEY_GAP_Y),
+                          CONFIG_PRESSURE_KEY_W, CONFIG_PRESSURE_KEY_H, digit_keys[i]);
+    }
+    create_key_button(panel, "DEL",
+                      CONFIG_PRESSURE_KEY_W + CONFIG_PRESSURE_KEY_GAP_X,
+                      3 * (CONFIG_PRESSURE_KEY_H + CONFIG_PRESSURE_KEY_GAP_Y),
+                      CONFIG_PRESSURE_KEY_W, CONFIG_PRESSURE_KEY_H, "D");
+    create_key_button(panel, "OK",
+                      2 * (CONFIG_PRESSURE_KEY_W + CONFIG_PRESSURE_KEY_GAP_X),
+                      3 * (CONFIG_PRESSURE_KEY_H + CONFIG_PRESSURE_KEY_GAP_Y),
+                      CONFIG_PRESSURE_KEY_W, CONFIG_PRESSURE_KEY_H, "O");
+}
+
+static lv_obj_t * create_sound_volume_slider(lv_obj_t * parent, int x, int y, int h)
+{
+    lv_obj_t * panel = lv_obj_create(parent);
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_size(panel, 150, h);
+    lv_obj_set_pos(panel, x, y);
+    lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+
+    sound_volume_slider = lv_slider_create(panel);
+    lv_obj_set_size(sound_volume_slider, 38, h);
+    lv_obj_align(sound_volume_slider, LV_ALIGN_CENTER, 0, 0);
+    lv_slider_set_orientation(sound_volume_slider, LV_SLIDER_ORIENTATION_VERTICAL);
+    lv_slider_set_range(sound_volume_slider, CONFIG_BEEP_VOLUME_MIN, CONFIG_BEEP_VOLUME_MAX);
+    lv_slider_set_value(sound_volume_slider, config_save_get(CONFIG_SAVE_BEEP_VOLUME), LV_ANIM_OFF);
+    lv_obj_set_style_radius(sound_volume_slider, 8, LV_PART_MAIN);
+    lv_obj_set_style_radius(sound_volume_slider, 8, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(sound_volume_slider, lv_color_hex(0x111827), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(sound_volume_slider, 220, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(sound_volume_slider, lv_color_hex(0x22C55E), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(sound_volume_slider, 255, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(sound_volume_slider, LV_OPA_TRANSP, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(sound_volume_slider, 0, LV_PART_KNOB);
+    lv_obj_set_style_transform_width(sound_volume_slider, 0, LV_PART_KNOB);
+    lv_obj_set_style_transform_height(sound_volume_slider, 0, LV_PART_KNOB);
+    lv_obj_add_event_cb(sound_volume_slider, sound_volume_slider_event, LV_EVENT_ALL, NULL);
+
+    sound_volume_value_label = lv_label_create(panel);
+    lv_obj_set_size(sound_volume_value_label, 64, 42);
+    lv_obj_align_to(sound_volume_value_label, sound_volume_slider, LV_ALIGN_OUT_LEFT_MID, -12, 0);
+    lv_obj_set_style_text_font(sound_volume_value_label, config_font(), 0);
+    lv_obj_set_style_text_color(sound_volume_value_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_align(sound_volume_value_label, LV_TEXT_ALIGN_RIGHT, 0);
+    update_sound_volume_label(config_save_get(CONFIG_SAVE_BEEP_VOLUME));
+
+    return panel;
+}
+
+static lv_obj_t * create_calibration_text(lv_obj_t * parent, const char * text,
+                                          int x, int y, int w, int h, uint32_t color)
+{
+    lv_obj_t * label = lv_label_create(parent);
+    lv_obj_set_pos(label, x, y);
+    lv_obj_set_size(label, w, h);
+    lv_label_set_text(label, text);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_font(label, config_font(), 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    return label;
+}
+
+static lv_obj_t * create_config_content(lv_obj_t * screen, uint32_t bg_color, uint8_t bg_opa)
+{
+    lv_obj_t * content = lv_obj_create(screen);
+    lv_obj_remove_style_all(content);
+    lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(content, CONFIG_SCREEN_X, CONFIG_SCREEN_Y);
+    lv_obj_set_size(content, CONFIG_SCREEN_W, CONFIG_SCREEN_H);
+    set_obj_bg(content, bg_color, bg_opa);
+    return content;
+}
+
+static lv_obj_t * create_page_shell(lv_obj_t ** screen)
+{
+    *screen = lv_obj_create(NULL);
+    prepare_config_root(*screen);
+    lv_obj_add_event_cb(*screen, left_right_return_event, LV_EVENT_ALL, NULL);
+    lv_obj_t * content = create_config_content(*screen, CONFIG_SUB_BG_COLOR, CONFIG_SUB_BG_OPA);
+    add_top_return_hotspot(content);
+    add_physical_left_return_hotspot(*screen, left_right_return_event);
+    return content;
+}
+
+static void attitude_zero_update(lv_timer_t * timer)
+{
+    (void)timer;
+    attitude_angles_t angles;
+    bool valid = attitude_get_angles(&angles);
+    const i18n_text_id_t ids[] = {I18N_ZERO_ROLL, I18N_ZERO_PITCH, I18N_ZERO_YAW};
+    float values[3] = {0, 0, 0};
+    if(valid) { values[0]=angles.roll; values[1]=angles.pitch; values[2]=angles.yaw; }
+    for(int i=0; i<3; i++) {
+        if(valid) {
+            /* Avoid displaying negative zero from floating point roundoff. */
+            float value = fabsf(values[i]) < 0.05f ? 0.0f : values[i];
+            lv_label_set_text_fmt(attitude_angle_labels[i], i18n_get(I18N_ZERO_ANGLE_FMT), i18n_get(ids[i]), (double)value);
+        } else {
+            lv_label_set_text_fmt(attitude_angle_labels[i], "%s: --", i18n_get(ids[i]));
+        }
+    }
+}
+
+void configlvgl_button_confirm_long(void)
+{
+    if(active_config_screen != CONFIG_ACTIVE_ATTITUDE_ZERO
+       || lv_screen_active() != attitude_zero_screen) return;
+    bool saved = attitude_zero_current();
+    lv_label_set_text(attitude_zero_status, i18n_get(saved ? I18N_ZERO_SAVED : I18N_ZERO_FAILED));
+    if(saved) audio_beep_play();
+    attitude_zero_update(NULL);
+}
+
+static void attitude_zero_touch_event(lv_event_t * e)
+{
+    if(lv_event_get_code(e) == LV_EVENT_LONG_PRESSED) configlvgl_button_confirm_long();
+}
+
+static void attitude_zero_screen_event(lv_event_t * e)
+{
+    if(lv_event_get_target(e) != attitude_zero_screen) return;
+    lv_event_code_t code=lv_event_get_code(e);
+    if(code == LV_EVENT_SCREEN_LOADED) {
+        lv_label_set_text(attitude_zero_status, i18n_get(I18N_ZERO_HINT));
+        attitude_zero_update(NULL);
+        if(!attitude_zero_timer) attitude_zero_timer=lv_timer_create(attitude_zero_update,100,NULL);
+    } else if(code == LV_EVENT_SCREEN_UNLOADED || code == LV_EVENT_DELETE) {
+        if(attitude_zero_timer) { lv_timer_delete(attitude_zero_timer); attitude_zero_timer=NULL; }
+    }
+}
+
+static void attitude_zero_screen_init(void)
+{
+    lv_obj_t * page=create_page_shell(&attitude_zero_screen);
+    create_calibration_text(page,i18n_get(I18N_MENU_ATTITUDE_ZERO),60,80,CONFIG_SCREEN_W-120,40,0xFFFFFF);
+    for(int i=0;i<3;i++) {
+        attitude_angle_labels[i]=create_calibration_text(page,"--",60,135+i*48,CONFIG_SCREEN_W-120,42,0x38BDF8);
+    }
+    attitude_zero_status=create_calibration_text(page,i18n_get(I18N_ZERO_HINT),60,286,CONFIG_SCREEN_W-120,82,0xFFFFFF);
+    lv_obj_t * button=lv_button_create(page);
+    lv_obj_set_size(button,CONFIG_SCREEN_W-160,60);
+    lv_obj_set_pos(button,80,380);
+    create_label(button,i18n_get(I18N_ZERO_HOLD),0xFFFFFF);
+    lv_obj_add_event_cb(button,attitude_zero_touch_event,LV_EVENT_LONG_PRESSED,NULL);
+    enable_screen_right_return(attitude_zero_screen);
+    lv_obj_add_event_cb(attitude_zero_screen,attitude_zero_screen_event,LV_EVENT_ALL,NULL);
+}
+
+static void unit_screen_init(void)
+{
+    lv_obj_t * page = create_page_shell(&unit_screen);
+    create_option_label(page, i18n_get(I18N_SPEED_UNIT), 40, 92);
+    unit_speed_list = create_option_list(page, i18n_get(I18N_KNOT), i18n_get(I18N_KM_PER_HOUR), 280, 95, CONFIG_SAVE_SPEED_UNIT);
+    create_option_label(page, i18n_get(I18N_ALTITUDE_UNIT), 40, 292);
+    unit_altitude_list = create_option_list(page, i18n_get(I18N_METER), i18n_get(I18N_FEET), 280, 295, CONFIG_SAVE_ALTITUDE_UNIT);
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+}
+
+static void speed_range_screen_init(void)
+{
+    lv_obj_t * page = create_page_shell(&speed_range_screen);
+    create_option_label(page, i18n_get(I18N_MENU_SPEED_RANGE), 40, 202);
+    speed_range_list = create_three_option_list(page, "240", "480", "960", 280, 117,
+                                                CONFIG_SAVE_SPEED_RANGE);
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+}
+
+static void language_screen_init(void)
+{
+    lv_obj_t * page = create_page_shell(&language_screen);
+    create_option_label(page, i18n_get(I18N_MENU_LANGUAGE_SETTINGS), 40, 206);
+    language_list = create_option_list(page, i18n_get(I18N_CHINESE), i18n_get(I18N_ENGLISH), 280, 209, CONFIG_SAVE_LANGUAGE);
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+}
+
+/*
+ * 姿态融合：开启 = 陀螺仪 + 加速度计融合，配合运动保护和静止校准；
+ * 关闭 = 原来只用加速度计的算法。选中后立即保存，姿态采样任务下一个周期就切换。
+ */
+static void attitude_fusion_screen_init(void)
+{
+    lv_obj_t * page = create_page_shell(&attitude_fusion_screen);
+    create_option_label(page, i18n_get(I18N_MENU_ATTITUDE_FUSION), 40, 206);
+    attitude_fusion_list = create_option_list(page, i18n_get(I18N_ATTITUDE_FUSION_ON),
+                                              i18n_get(I18N_ATTITUDE_FUSION_OFF), 280, 209,
+                                              CONFIG_SAVE_ATTITUDE_FUSION);
+    lv_obj_t * hint = create_calibration_text(page, i18n_get(I18N_FUSION_VEHICLE_HINT),
+        85, 320, CONFIG_SCREEN_W - 110, 110, 0xCBD5E1);
+    lv_obj_set_style_text_font(hint, &app_font_22, 0);
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+}
+
+static void apply_brightness(int value, bool commit)
+{
+    value = LV_CLAMP(BRIGHTNESS_MIN, value, BRIGHTNESS_MAX);
+    int saved = config_save_get(CONFIG_SAVE_BRIGHTNESS);
+    if(bsp_display_brightness_set(value) != ESP_OK ||
+       (commit && value != saved && !config_save_set(CONFIG_SAVE_BRIGHTNESS, value))) {
+        value = saved;
+        bsp_display_brightness_set(saved);
+    }
+    if(lv_slider_get_value(brightness_slider) != value)
+        lv_slider_set_value(brightness_slider, value, LV_ANIM_OFF);
+    lv_label_set_text_fmt(brightness_label, "%d%%", value);
+}
+
+static void brightness_event(lv_event_t * e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if(code == LV_EVENT_GESTURE) lv_event_stop_bubbling(e);
+    if(code == LV_EVENT_VALUE_CHANGED || code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST)
+        apply_brightness(lv_slider_get_value(brightness_slider), code != LV_EVENT_VALUE_CHANGED);
+}
+
+static void rotation_screen_init(void)
+{
+    lv_obj_t * page = create_page_shell(&rotation_screen);
+    create_option_label(page, i18n_get(I18N_MENU_ROTATION), 40, 206);
+    rotation_list = lv_obj_create(page);
+    lv_obj_remove_style_all(rotation_list);
+    int step = CONFIG_SUB_OPTION_SLOT_H + CONFIG_SUB_OPTION_GAP;
+    int height = 4 * step - CONFIG_SUB_OPTION_GAP;
+    lv_obj_set_size(rotation_list, CONFIG_SUB_OPTION_SLOT_W, height);
+    lv_obj_set_pos(rotation_list, 268, (CONFIG_SCREEN_H - height) / 2);
+    lv_obj_remove_flag(rotation_list, LV_OBJ_FLAG_SCROLLABLE);
+    const char * const choices[] = {"0°","90°","180°","270°"};
+    for(int i=0;i<4;i++) create_option_item(rotation_list, choices[i], i*step, CONFIG_SAVE_ROTATION, i);
+    apply_option_list_style(rotation_list, config_save_get(CONFIG_SAVE_ROTATION));
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+}
+
+static void brightness_screen_init(void)
+{
+    lv_obj_t * page = create_page_shell(&brightness_screen);
+    create_calibration_text(page, i18n_get(I18N_MENU_BRIGHTNESS), 52, 184, 212, 48, 0xFFFFFF);
+    brightness_label = create_calibration_text(page, "", 52, 240, 212, 48, 0xFFD166);
+    int value = config_save_get(CONFIG_SAVE_BRIGHTNESS);
+    lv_label_set_text_fmt(brightness_label, "%d%%", value);
+    brightness_slider = lv_slider_create(page);
+    lv_obj_set_size(brightness_slider, 46, 282);
+    lv_obj_set_pos(brightness_slider, 306, 99);
+    lv_slider_set_orientation(brightness_slider, LV_SLIDER_ORIENTATION_VERTICAL);
+    lv_slider_set_range(brightness_slider, BRIGHTNESS_MIN, BRIGHTNESS_MAX);
+    lv_slider_set_value(brightness_slider, value, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(brightness_slider, lv_color_hex(0x334155), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(brightness_slider, lv_color_hex(0xFBBF24), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(brightness_slider, lv_color_white(), LV_PART_KNOB);
+    lv_obj_set_ext_click_area(brightness_slider, 18);
+    lv_obj_add_event_cb(brightness_slider, brightness_event, LV_EVENT_ALL, NULL);
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+}
+
+/* 电量显示只控制绘制，ADC 采样仍由所选屏幕决定。 */
+static void battery_display_screen_init(void)
+{
+    lv_obj_t * page = create_page_shell(&battery_display_screen);
+    create_option_label(page, i18n_get(I18N_MENU_BATTERY_DISPLAY), 40, 206);
+    battery_display_list = create_option_list(page, i18n_get(I18N_BATTERY_DISPLAY_ON),
+                                             i18n_get(I18N_BATTERY_DISPLAY_OFF), 280, 209,
+                                             CONFIG_SAVE_BATTERY_DISPLAY);
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+}
+
+/* 帧率显示：两个选项"开启 / 不开启"，选中后立即对所有界面生效并保存。 */
+static void fps_display_screen_init(void)
+{
+    lv_obj_t * page = create_page_shell(&fps_display_screen);
+    create_option_label(page, i18n_get(I18N_MENU_FPS_DISPLAY), 40, 206);
+    fps_display_list = create_option_list(page, i18n_get(I18N_FPS_DISPLAY_ON),
+                                          i18n_get(I18N_FPS_DISPLAY_OFF), 280, 209,
+                                          CONFIG_SAVE_FPS_DISPLAY);
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+}
+
+/*
+ * 诊断页（陀螺仪连接 / GPS连接）：数据都是 ASCII，用 Montserrat 字体显示，
+ * 标题用菜单字体。页面打开时启动定时器动态刷新，离开时停止。
+ */
+#define LINK_DIAG_TEXT_X 20
+#define LINK_DIAG_TEXT_W (CONFIG_SCREEN_W - LINK_DIAG_TEXT_X * 2)
+#define LINK_DIAG_COLOR_OK 0x22C55E
+#define LINK_DIAG_COLOR_WARN 0xFACC15
+#define LINK_DIAG_COLOR_ERROR 0xF87171
+#define LINK_DIAG_COLOR_TEXT 0xE5E7EB
+
+static lv_obj_t * create_diag_label(lv_obj_t * parent, int y, int h,
+                                    const lv_font_t * font, uint32_t color)
+{
+    lv_obj_t * label = lv_label_create(parent);
+    lv_obj_set_pos(label, LINK_DIAG_TEXT_X, y);
+    lv_obj_set_size(label, LINK_DIAG_TEXT_W, h);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_WRAP);
+    lv_label_set_text(label, "");
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
+    return label;
+}
+
+static void set_diag_status(lv_obj_t * label, const char * text, uint32_t color)
+{
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+}
+
+static bool diag_screen_event_is_self(lv_event_t * e)
+{
+    return lv_event_get_target(e) == lv_event_get_current_target(e);
+}
+
+/* ---------- 陀螺仪连接 ---------- */
+
+static void gyro_link_update(lv_timer_t *timer)
+{
+    qmi_diag_t d;
+    qmi_diag_get(&d);
+    lv_label_set_text(gyro_link_status_label, d.connected ? "QMI8658  OK" : "QMI8658  OFFLINE");
+    char buf[240];
+    snprintf(buf,sizeof(buf),"Accel (g)\n%+.2f  %+.2f  %+.2f\nGyro (deg/s)\n%+.1f  %+.1f  %+.1f\nBias %s   Fusion %s\nSamples %lu",
+        d.a[0],d.a[1],d.a[2],d.g[0],d.g[1],d.g[2],d.bias_ready?"OK":"WAIT",d.fusion_enabled?"ON":"OFF",(unsigned long)d.sample_count);
+    lv_label_set_text(gyro_link_data_label,buf);
+    lv_label_set_text(gyro_link_log_label,d.bias_ready ? "Hold here to reset mounting" : "Keep upright and still");
+}
+static void gyro_link_screen_event(lv_event_t * e)
+{
+    if(!diag_screen_event_is_self(e)) {
+        return;
+    }
+    lv_event_code_t code = lv_event_get_code(e);
+    if(code == LV_EVENT_SCREEN_LOADED) {
+        
+        gyro_link_update(NULL);
+        if(gyro_link_timer == NULL) {
+            gyro_link_timer = lv_timer_create(gyro_link_update, 200, NULL);
+        }
+    }
+    else if(code == LV_EVENT_SCREEN_UNLOADED || code == LV_EVENT_DELETE) {
+        if(gyro_link_timer != NULL) {
+            lv_timer_delete(gyro_link_timer);
+            gyro_link_timer = NULL;
+        }
+        
+    }
+}
+
+static void reset_mount(lv_event_t *event)
+{
+    if(qmi_remount()) audio_beep_play();
+}
+static void gyro_link_screen_init(void)
+{
+    lv_obj_t * page = create_page_shell(&gyro_link_screen);
+    create_calibration_text(page, i18n_get(I18N_MENU_GYRO_LINK),
+                            60, 24, CONFIG_SCREEN_W - 120, 40, 0xFFFFFF);
+    gyro_link_status_label = create_diag_label(page, 70, 56, &lv_font_montserrat_22, LINK_DIAG_COLOR_WARN);
+    gyro_link_data_label = create_diag_label(page, 128, CONFIG_SCREEN_H - 192,
+                                             &lv_font_montserrat_22, LINK_DIAG_COLOR_TEXT);
+    gyro_link_log_label = create_diag_label(page, CONFIG_SCREEN_H - 58, 52,
+                                           &lv_font_montserrat_14, LINK_DIAG_COLOR_TEXT);
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+    lv_obj_add_flag(gyro_link_log_label,LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(gyro_link_log_label,reset_mount,LV_EVENT_LONG_PRESSED,NULL);
+    lv_obj_add_event_cb(gyro_link_screen, gyro_link_screen_event, LV_EVENT_ALL, NULL);
+}
+
+/* ---------- Manual IMU recording (continues after leaving this page) ---------- */
+
+static void gyro_record_update(lv_timer_t * timer)
+{
+    (void)timer;
+    const FlightRecorderStatus s = flight_recorder_status();
+    qmi_diag_t d;
+    qmi_diag_get(&d);
+    const bool fresh = d.initialized && d.connected && s.sample_age_ms <= 1000;
+    const i18n_text_id_t state = s.task_error ? I18N_TRACK_TASK_ERROR :
+        s.stopping ? I18N_IMU_SAVING :
+        s.requested ? (!fresh ? I18N_IMU_WAIT_SENSOR : s.running ? I18N_TRACK_RECORDING : I18N_IMU_WAIT_SD) :
+        s.write_errors ? I18N_IMU_STOP_ERROR : I18N_TRACK_STOPPED;
+    lv_label_set_text_fmt(gyro_record_status_label, i18n_get(I18N_IMU_STATUS_FMT),
+        i18n_get(state), (unsigned long)s.elapsed_s, (unsigned long)s.written,
+        (unsigned long)s.dropped, (unsigned long)s.write_errors);
+    /* Show the sampler's mode, not just the saved menu selection.  A log
+     * labelled as an ON test can otherwise contain only fusion=0 samples. */
+    attitude_angles_t angles;
+    const bool attitude_valid = attitude_get_angles(&angles);
+    const bool mode_valid = d.initialized && d.connected && d.sample_count != 0 && attitude_valid;
+    const bool wanted = config_save_get(CONFIG_SAVE_ATTITUDE_FUSION) == ATTITUDE_FUSION_ON;
+    const char * mode = !mode_valid ? "WAIT" : d.fusion_enabled ? "ON" : "OFF";
+    char angle_text[56];
+    if(attitude_valid) snprintf(angle_text, sizeof(angle_text), "P %+.1f deg | R %+.1f deg",
+        (double)angles.pitch, (double)angles.roll);
+    else snprintf(angle_text, sizeof(angle_text), "P -- | R -- (no fresh attitude)");
+    lv_label_set_text_fmt(gyro_record_details_label,
+        "FUSION actual %s | set %s\n%s\nBIAS %s | REST %s\n%s",
+        mode, wanted ? "ON" : "OFF", angle_text,
+        d.bias_ready ? "READY" : "WAIT", d.rest_confirmed ? "YES" : "NO",
+        s.filename[0] ? s.filename : "/sdcard/flight-log/imu-xxxx.csv");
+    lv_obj_set_style_text_color(gyro_record_details_label,
+        lv_color_hex(!mode_valid || d.fusion_enabled != wanted ? LINK_DIAG_COLOR_WARN : LINK_DIAG_COLOR_TEXT), 0);
+    lv_label_set_text(gyro_record_button_label, i18n_get(s.requested ? I18N_TRACK_STOP : I18N_TRACK_START));
+    if(s.stopping || s.task_error) lv_obj_add_state(gyro_record_button, LV_STATE_DISABLED);
+    else lv_obj_remove_state(gyro_record_button, LV_STATE_DISABLED);
+}
+
+static void gyro_record_toggle(void)
+{
+    const FlightRecorderStatus s = flight_recorder_status();
+    if(s.stopping || s.task_error) return;
+    if(s.requested) flight_recorder_stop();
+    else if(!flight_recorder_start()) return;
+    gyro_record_update(NULL);
+    audio_beep_play();
+}
+
+static void gyro_record_click(lv_event_t * e)
+{
+    if(lv_event_get_code(e) == LV_EVENT_CLICKED) gyro_record_toggle();
+}
+
+static void gyro_record_event(lv_event_t * e)
+{
+    if(!diag_screen_event_is_self(e)) return;
+    const lv_event_code_t code = lv_event_get_code(e);
+    if(code == LV_EVENT_SCREEN_LOADED) {
+        
+        gyro_record_update(NULL);
+        if(!gyro_record_timer) gyro_record_timer = lv_timer_create(gyro_record_update, 250, NULL);
+    }
+    else if(code == LV_EVENT_SCREEN_UNLOADED || code == LV_EVENT_DELETE) {
+        if(gyro_record_timer) { lv_timer_delete(gyro_record_timer); gyro_record_timer = NULL; }
+    }
+}
+
+static void gyro_record_screen_init(void)
+{
+    lv_obj_t * page = create_page_shell(&gyro_record_screen);
+    create_calibration_text(page, i18n_get(I18N_MENU_GYRO_RECORD),
+        80, 24, CONFIG_SCREEN_W - 120, 40, 0xFFFFFF);
+    gyro_record_status_label = create_calibration_text(page, "",
+        90, 84, CONFIG_SCREEN_W - 110, 140, 0x38BDF8);
+    lv_obj_set_style_text_font(gyro_record_status_label, &app_font_22, 0);
+    gyro_record_details_label = create_diag_label(page, 230, 72, &lv_font_montserrat_14, LINK_DIAG_COLOR_TEXT);
+    lv_obj_t * hint = create_calibration_text(page, i18n_get(I18N_IMU_HINT),
+        90, 306, CONFIG_SCREEN_W - 110, 90, 0xCBD5E1);
+    lv_obj_set_style_text_font(hint, &app_font_22, 0);
+    gyro_record_button = lv_button_create(page);
+    lv_obj_set_pos(gyro_record_button, 100, 408);
+    lv_obj_set_size(gyro_record_button, CONFIG_SCREEN_W - 160, 52);
+    gyro_record_button_label = create_label(gyro_record_button, "", 0xFFFFFF);
+    lv_obj_set_style_text_font(gyro_record_button_label, &app_font_22, 0);
+    lv_obj_add_event_cb(gyro_record_button, gyro_record_click, LV_EVENT_CLICKED, NULL);
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+    lv_obj_remove_flag(gyro_record_button, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(gyro_record_screen, gyro_record_event, LV_EVENT_ALL, NULL);
+    gyro_record_update(NULL);
+}
+
+/* Heading, alarm and GPX settings use the same immediate-save convention as
+ * the existing menus. Sliders save only on release to avoid wearing NVS. */
+static void setting_slider_label(config_save_item_t item, int value)
+{
+    {
+        lv_label_set_text_fmt(item == CONFIG_SAVE_PITCH_LIMIT ? pitch_value_label : roll_value_label,
+            i18n_get(item == CONFIG_SAVE_PITCH_LIMIT ? I18N_PITCH_LIMIT_FMT : I18N_ROLL_LIMIT_FMT),
+            (unsigned)(value * 5));
+    }
+}
+
+static void setting_slider_event(lv_event_t * e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if(code != LV_EVENT_VALUE_CHANGED && code != LV_EVENT_RELEASED && code != LV_EVENT_PRESS_LOST) return;
+    lv_obj_t * slider = lv_event_get_target(e);
+    config_save_item_t item = (config_save_item_t)(intptr_t)lv_event_get_user_data(e);
+    int value = lv_slider_get_value(slider);
+    if(code != LV_EVENT_VALUE_CHANGED) {
+        uint8_t saved = (uint8_t)(value * 5);
+        if(!config_save_set(item, saved)) {
+            value = config_save_get(item);
+            value /= 5;
+            lv_slider_set_value(slider, value, LV_ANIM_OFF);
+        }
+    }
+    setting_slider_label(item, value);
+}
+
+static lv_obj_t * create_setting_slider(lv_obj_t * page, int y, config_save_item_t item)
+{
+    lv_obj_t * slider = lv_slider_create(page);
+    lv_obj_set_pos(slider, 100, y);
+    lv_obj_set_size(slider, CONFIG_SCREEN_W - 180, 18);
+    lv_obj_set_style_pad_ver(slider, 18, LV_PART_KNOB);
+    lv_slider_set_range(slider, 0, 9);
+    int value = config_save_get(item);
+    value /= 5;
+    lv_slider_set_value(slider, value, LV_ANIM_OFF);
+    lv_obj_add_event_cb(slider, setting_slider_event, LV_EVENT_ALL, (void *)(intptr_t)item);
+    setting_slider_label(item, value);
+    return slider;
+}
+
+static void alarm_enable_event(lv_event_t * e)
+{
+    if(lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
+    bool enabled = lv_obj_has_state(alarm_enable_switch, LV_STATE_CHECKED);
+    if(!config_save_set(CONFIG_SAVE_ALARM_ENABLE, enabled ? 1 : 0)) {
+        if(config_save_get(CONFIG_SAVE_ALARM_ENABLE)) lv_obj_add_state(alarm_enable_switch, LV_STATE_CHECKED);
+        else lv_obj_remove_state(alarm_enable_switch, LV_STATE_CHECKED);
+        return;
+    }
+    // Disabling clears the warning immediately, bypassing the normal clear delay.
+    if(!enabled) attitude_alarm_update(false, 0.0f, 0.0f, lv_tick_get());
+    audio_beep_play();
+}
+
+static void alarm_screen_init(void)
+{
+    lv_obj_t * page = create_page_shell(&alarm_screen);
+    create_calibration_text(page, i18n_get(I18N_MENU_ALARM_SETTINGS),
+                            80, 35, CONFIG_SCREEN_W - 120, 40, 0xFFFFFF);
+    create_calibration_text(page, i18n_get(I18N_ALARM_ENABLE), 90, 100, 240, 40, 0xFFFFFF);
+    alarm_enable_switch = lv_switch_create(page);
+    lv_obj_set_pos(alarm_enable_switch, CONFIG_SCREEN_W - 130, 100);
+    lv_obj_set_size(alarm_enable_switch, 60, 32);
+    if(config_save_get(CONFIG_SAVE_ALARM_ENABLE)) lv_obj_add_state(alarm_enable_switch, LV_STATE_CHECKED);
+    lv_obj_add_event_cb(alarm_enable_switch, alarm_enable_event, LV_EVENT_VALUE_CHANGED, NULL);
+    pitch_value_label = create_calibration_text(page, "", 90, 166, CONFIG_SCREEN_W - 140, 40, 0xFFFFFF);
+    pitch_slider = create_setting_slider(page, 222, CONFIG_SAVE_PITCH_LIMIT);
+    roll_value_label = create_calibration_text(page, "", 90, 276, CONFIG_SCREEN_W - 140, 40, 0xFFFFFF);
+    roll_slider = create_setting_slider(page, 332, CONFIG_SAVE_ROLL_LIMIT);
+    create_calibration_text(page, i18n_get(I18N_ALARM_RANGE_HINT),
+                            85, 385, CONFIG_SCREEN_W - 120, 80, 0xCBD5E1);
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+}
+
+static void sd_browser_screen_init(void)
+{
+    lv_obj_t * page = create_page_shell(&sd_browser_screen);
+    sd_browser_ui_init(sd_browser_screen, page);
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+}
+
+static void sound_screen_init(void)
+{
+    lv_obj_t * page = create_page_shell(&sound_screen);
+    create_option_label(page, i18n_get(I18N_BEEP_VOLUME), 270, 52);
+    sound_volume_panel = create_sound_volume_slider(page, 280, 180, 250);
+
+    create_option_label(page, i18n_get(I18N_BEEP_ENABLE), 40, 52);
+    sound_beep_enable_list = create_option_list(page, i18n_get(I18N_BEEP_OFF), i18n_get(I18N_BEEP_ON),
+                                                50, 250, CONFIG_SAVE_BEEP_ENABLE);
+
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+}
+
+static void screen_setting_screen_init(void)
+{
+    char pressure_text[7];
+
+    lv_obj_t * page = create_page_shell(&screen_setting_screen);
+    create_option_label(page, i18n_get(I18N_MENU_PRESSURE_SETTINGS), 40, 112);
+    pressure_input = create_input_box(page, 280, 112);
+    snprintf(pressure_text, sizeof(pressure_text), "%lu", (unsigned long)config_save_get_pressure());
+    lv_textarea_set_text(pressure_input, pressure_text);
+    pressure_input_editing = false;
+    create_pressure_keypad(page);
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+}
+
+static void show_menu_level(int category)
+{
+    /* Cancel scrolling before changing the row mapping. */
+    lv_anim_delete(menu_list, menu_scroll_anim_cb);
+    menu_snap_animating = false;
+    pending_snap_menu = -1;
+    if(current_category < 0) selected_category = selected_menu;
+    else category_selection[current_category] = selected_menu;
+    current_category = category;
+    selected_menu = category < 0 ? selected_category : category_selection[category];
+    int restore_selection = selected_menu;
+
+    for(int i = 0; i < CONFIG_MENU_COUNT; i++) {
+        if(i >= visible_menu_count()) {
+            lv_obj_add_flag(menu_buttons[i], LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        lv_obj_remove_flag(menu_buttons[i], LV_OBJ_FLAG_HIDDEN);
+        const config_menu_item_t * item = visible_menu_item(i);
+        lv_label_set_text(menu_icon_labels[i], item->icon);
+        lv_label_set_text(menu_text_labels[i], i18n_get(item->title_id));
+        apply_menu_style(i);
+    }
+    lv_obj_set_y(menu_spacer, CONFIG_MENU_CENTER_Y + (visible_menu_count() - 1) * CONFIG_MENU_GAP
+                 + CONFIG_MENU_CENTER_Y - 1);
+    /* Layout must reflect the new visible rows before clamping the scroll. */
+    lv_obj_update_layout(menu_list);
+    set_active_config_screen(CONFIG_ACTIVE_MAIN);
+    scroll_menu_to(restore_selection, LV_ANIM_OFF);
+}
+
+static void main_screen_init(void)
+{
+    config_main_screen = lv_obj_create(NULL);
+    prepare_config_root(config_main_screen);
+    lv_obj_add_event_cb(config_main_screen, main_right_return_event, LV_EVENT_ALL, NULL);
+    lv_obj_t * page = create_config_content(config_main_screen, CONFIG_MAIN_BG_COLOR, CONFIG_MAIN_BG_OPA);
+
+    menu_list = lv_obj_create(page);
+    lv_obj_remove_style_all(menu_list);
+    lv_obj_set_size(menu_list, CONFIG_MENU_VIEW_W, CONFIG_MENU_VIEW_H);
+    lv_obj_align(menu_list, LV_ALIGN_TOP_MID, 0, CONFIG_MENU_VIEW_Y);
+    lv_obj_set_ext_click_area(menu_list, (CONFIG_SCREEN_W - CONFIG_MENU_VIEW_W) / 2);
+    lv_obj_set_scroll_dir(menu_list, LV_DIR_VER);
+    lv_obj_add_flag(menu_list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(menu_list, LV_OBJ_FLAG_SCROLL_ELASTIC);
+    lv_obj_set_scrollbar_mode(menu_list, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_event_cb(menu_list, main_scroll_event, LV_EVENT_ALL, NULL);
+
+    for(int i = 0; i < CONFIG_MENU_COUNT; i++) {
+        lv_obj_t * btn = lv_button_create(menu_list);
+        menu_buttons[i] = btn;
+        lv_obj_set_pos(btn, 130, CONFIG_MENU_CENTER_Y + i * CONFIG_MENU_GAP);
+        lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(btn, main_menu_click_event, LV_EVENT_ALL, (void *)(intptr_t)i);
+
+        lv_obj_t * icon_circle = lv_obj_create(btn);
+        menu_icon_circles[i] = icon_circle;
+        lv_obj_remove_style_all(icon_circle);
+        lv_obj_remove_flag(icon_circle, LV_OBJ_FLAG_SCROLLABLE);
+
+        lv_obj_t * icon = lv_label_create(icon_circle);
+        menu_icon_labels[i] = icon;
+
+        lv_obj_t * label = lv_label_create(btn);
+        menu_text_labels[i] = label;
+    }
+
+    lv_obj_t * spacer = lv_obj_create(menu_list);
+    menu_spacer = spacer;
+    lv_obj_remove_style_all(spacer);
+    lv_obj_set_size(spacer, 1, 1);
+    lv_obj_set_pos(spacer, 0,
+                   CONFIG_MENU_CENTER_Y + (CONFIG_MENU_COUNT - 1) * CONFIG_MENU_GAP
+                   + CONFIG_MENU_CENTER_Y - 1);
+
+    /* Keep the invisible return strip above the upper row's touch area. */
+    lv_obj_t * return_hotspot = add_top_return_hotspot(page);
+    lv_obj_set_height(return_hotspot,
+                      CONFIG_MENU_CENTER_Y - CONFIG_MENU_GAP - CONFIG_MENU_INACTIVE_H / 2);
+    enable_child_gesture_bubble(page);
+    lv_obj_add_event_cb(page, main_right_return_event, LV_EVENT_ALL, NULL);
+    show_menu_level(current_category);
+}
+
+static void animate_menu_level(int category)
+{
+    /* Preserve the outgoing screen's contents while the new level slides in. */
+    lv_anim_delete(menu_list, menu_scroll_anim_cb);
+    menu_snap_animating = false;
+    pending_snap_menu = -1;
+    if(current_category < 0) selected_category = selected_menu;
+    else category_selection[current_category] = selected_menu;
+
+    current_category = category;
+    selected_menu = category < 0 ? selected_category : category_selection[category];
+    main_screen_init();
+    lv_screen_load_anim(config_main_screen,
+                        category < 0 ? LV_SCR_LOAD_ANIM_MOVE_RIGHT : LV_SCR_LOAD_ANIM_MOVE_LEFT,
+                        160, 0, true);
+}
+
+void configlvgl_show_main(void)
+{
+    if(config_main_screen == NULL) {
+        main_screen_init();
+    }
+    show_menu_level(-1);
+    lv_screen_load_anim(config_main_screen, LV_SCR_LOAD_ANIM_MOVE_RIGHT, 160, 0, false);
+    scroll_menu_to(selected_menu, LV_ANIM_OFF);
+}
+
+void configlvgl_show_main_immediate(void)
+{
+    if(config_main_screen == NULL) {
+        main_screen_init();
+    }
+    show_menu_level(-1);
+    lv_screen_load(config_main_screen);
+    scroll_menu_to(selected_menu, LV_ANIM_OFF);
+}
+
+void configlvgl_button_next(void)
+{
+    if(active_config_screen == CONFIG_ACTIVE_SD_BROWSER) { sd_browser_ui_move(1); return; }
+    if(active_config_screen == CONFIG_ACTIVE_MAIN) {
+        audio_beep_play();
+        scroll_menu_to((pending_snap_menu >= 0 ? pending_snap_menu : selected_menu) + 1, LV_ANIM_ON);
+        return;
+    }
+
+    adjust_focused_config_value(1);
+}
+
+void configlvgl_button_prev(void)
+{
+    if(active_config_screen == CONFIG_ACTIVE_SD_BROWSER) { sd_browser_ui_move(-1); return; }
+    if(active_config_screen == CONFIG_ACTIVE_MAIN) {
+        audio_beep_play();
+        scroll_menu_to((pending_snap_menu >= 0 ? pending_snap_menu : selected_menu) - 1, LV_ANIM_ON);
+        return;
+    }
+
+    adjust_focused_config_value(-1);
+}
+
+void configlvgl_button_confirm(void)
+{
+    if(active_config_screen == CONFIG_ACTIVE_GYRO_RECORD) { gyro_record_toggle(); return; }
+    if(active_config_screen == CONFIG_ACTIVE_SD_BROWSER) { sd_browser_ui_confirm(); return; }
+    if(active_config_screen == CONFIG_ACTIVE_MAIN) {
+        audio_beep_play();
+        open_selected_menu();
+        return;
+    }
+
+    int count = child_control_count();
+    if(count <= 1) {
+        return;
+    }
+
+    apply_button_focus(child_focus_obj(selected_child_control), false);
+    selected_child_control = (selected_child_control + 1) % count;
+    update_child_button_focus();
+    audio_beep_play();
+}
+
+void configlvgl_button_return(void)
+{
+    if(active_config_screen == CONFIG_ACTIVE_SD_BROWSER && sd_browser_ui_back()) return;
+    if(active_config_screen == CONFIG_ACTIVE_MAIN) {
+        run_main_return_action(false);
+        return;
+    }
+
+    run_child_return_action(false);
+}
+
+void configlvgl_ui_init(void)
+{
+    i18n_init((i18n_language_t)config_save_get(CONFIG_SAVE_LANGUAGE));
+
+    lv_disp_t * dispp = lv_display_get_default();
+    lv_theme_t * theme = lv_theme_default_init(dispp, lv_palette_main(LV_PALETTE_BLUE), lv_palette_main(LV_PALETTE_RED),
+                                               false, config_font());
+    lv_disp_set_theme(dispp, theme);
+
+    main_screen_init();
+    unit_screen_init();
+    speed_range_screen_init();
+    language_screen_init();
+    sound_screen_init();
+    screen_setting_screen_init();
+    
+    attitude_zero_screen_init();
+    attitude_fusion_screen_init();
+    fps_display_screen_init();
+    battery_display_screen_init();
+    brightness_screen_init();
+    rotation_screen_init();
+    gyro_link_screen_init();
+    gyro_record_screen_init();
+    
+    alarm_screen_init();
+    
+    sd_browser_screen_init();
+    lv_disp_load_scr(config_main_screen);
+}
+
+static void refresh_language_async(void * user_data)
+{
+    (void)user_data;
+    language_refresh_pending = false;
+
+    lv_obj_t * old_main_screen = config_main_screen;
+    lv_obj_t * old_unit_screen = unit_screen;
+    lv_obj_t * old_speed_range_screen = speed_range_screen;
+    lv_obj_t * old_language_screen = language_screen;
+    lv_obj_t * old_sound_screen = sound_screen;
+    lv_obj_t * old_setting_screen = screen_setting_screen;
+    lv_obj_t * old_attitude_zero_screen = attitude_zero_screen;
+    lv_obj_t * old_fps_display_screen = fps_display_screen;
+    lv_obj_t * old_battery_display_screen = battery_display_screen;
+    lv_obj_t * old_brightness_screen = brightness_screen;
+    lv_obj_t * old_rotation_screen = rotation_screen;
+    lv_obj_t * old_attitude_fusion_screen = attitude_fusion_screen;
+    lv_obj_t * old_gyro_link_screen = gyro_link_screen;
+    lv_obj_t * old_gyro_record_screen = gyro_record_screen;
+    lv_obj_t * old_alarm_screen = alarm_screen;
+    lv_obj_t * old_sd_browser_screen = sd_browser_screen;
+
+    main_screen_init();
+    unit_screen_init();
+    speed_range_screen_init();
+    language_screen_init();
+    sound_screen_init();
+    screen_setting_screen_init();
+    
+    attitude_zero_screen_init();
+    attitude_fusion_screen_init();
+    fps_display_screen_init();
+    battery_display_screen_init();
+    brightness_screen_init();
+    rotation_screen_init();
+    gyro_link_screen_init();
+    gyro_record_screen_init();
+    
+    alarm_screen_init();
+    
+    sd_browser_screen_init();
+    lv_screen_load(language_screen);
+    set_active_config_screen(CONFIG_ACTIVE_LANGUAGE);
+
+    lv_obj_delete(old_main_screen);
+    lv_obj_delete(old_unit_screen);
+    lv_obj_delete(old_speed_range_screen);
+    lv_obj_delete(old_language_screen);
+    lv_obj_delete(old_sound_screen);
+    lv_obj_delete(old_setting_screen);
+    
+    lv_obj_delete(old_attitude_zero_screen);
+    lv_obj_delete(old_fps_display_screen);
+    lv_obj_delete(old_battery_display_screen);
+    lv_obj_delete(old_brightness_screen);
+    lv_obj_delete(old_rotation_screen);
+    lv_obj_delete(old_attitude_fusion_screen);
+    lv_obj_delete(old_gyro_link_screen);
+    lv_obj_delete(old_gyro_record_screen);
+    
+    lv_obj_delete(old_alarm_screen);
+    
+    lv_obj_delete(old_sd_browser_screen);
+}

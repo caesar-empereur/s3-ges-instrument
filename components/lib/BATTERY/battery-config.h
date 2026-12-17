@@ -1,0 +1,19 @@
+#ifndef BATTERY_CONFIG_H
+#define BATTERY_CONFIG_H
+
+#include "../configui/global_config.h"
+
+#define BATTERY_ENABLED APP_BATTERY_ENABLED
+/* Shared box: percentage on the left, voltage on the right. */
+#define BATTERY_UI_WIDTH 82
+#define BATTERY_UI_VOLTAGE_WIDTH 50
+#define BATTERY_UI_SHUTDOWN_WARNING_WIDTH 220
+#define BATTERY_UI_SHUTDOWN_WARNING_HEIGHT 54
+#define BATTERY_UI_TRIMMED_LEFT_WIDTH 22
+#define BATTERY_UI_HEIGHT 20
+#define BATTERY_UI_X_RATIO 0.76f
+#define BATTERY_UI_CENTER_Y_RATIO 0.041667f
+#define BATTERY_UI_ANIMATION_INTERVAL_MS 100
+#define BATTERY_UI_ANIMATION_STEPS 20
+
+#endif

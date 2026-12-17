@@ -1,0 +1,43 @@
+#ifndef COMPASS_UI_CONFIG_H
+#define COMPASS_UI_CONFIG_H
+
+#include "../configui/global_config.h"
+
+#ifdef __cplusplus
+#include "font-config.h"
+#endif
+
+#define COMPS_SP_SHOW 1
+
+#if REFRESH_LAYOUT_STRIP
+#define COMPS_SP_W UI_W_EDGE
+#define COMPS_SP_H UI_H_EDGE
+#else
+#define COMPS_SP_W UI_W
+#define COMPS_SP_H UI_H
+#endif
+
+#define COMPS_SP_RADIUS (min(COMPS_SP_W, COMPS_SP_H) / 2)
+#define COMPS_SP_SCALE_S_GAP 6
+#define COMPS_SP_SCALE_B_GAP 30
+#define COMPS_SP_SCALE_S_LEN (COMPS_SP_RADIUS * 0.05)
+#define COMPS_SP_SCALE_B_LEN (COMPS_SP_RADIUS * 0.12)
+
+#define COMPS_TEXT_SP_W (COMPS_SP_RADIUS * 0.32)
+#define COMPS_TEXT_SP_H (COMPS_SP_RADIUS * 0.15)
+
+#define COMPS_MID_CIRCLE_L (COMPS_SP_RADIUS * 0.35)
+#define COMPS_MID_TEXT_SP_W (COMPS_SP_RADIUS * 0.3)
+#define COMPS_MID_TEXT_SP_H (COMPS_SP_RADIUS * 0.2)
+
+#define COMPS_TEXT_NSWE_COLOR YELLOW
+#define COMPS_SP_BG_COLOR BLACK
+#define COMPS_SP_SCALE_COLOR WHITE
+#define COMPS_SP_TEXT_COLOR WHITE
+
+#define COMPS_MOVE_POINTER_COLOR YELLOW
+#define COMPS_FIXED_POINTER_COLOR CYAN
+
+#define COMPASS_USED_FONT (min(COMPS_SP_W, COMPS_SP_H) / 100)
+
+#endif

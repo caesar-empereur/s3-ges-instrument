@@ -1,0 +1,3 @@
+powershell -ExecutionPolicy Bypass -File components/lib/map/tools/convert-image-tiles-to-rgb565.ps1 -Source D:\map\qgis\raster-png\shenzhen-dem-17 -Out D:\map\bin\shenzhen-dem-17
+
+powershell -ExecutionPolicy Bypass -File components/lib/map/tools/convert-image-tiles-to-rgb565.ps1 -Source D:\map\qgis\raster-png\quanguo-7 -Out D:\map\bin\quanguo-7

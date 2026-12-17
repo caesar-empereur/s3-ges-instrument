@@ -1,0 +1,1161 @@
+
+#include "lvgl-display-init.h"
+#include "touch_config.h"
+#include "screen-rotation.h"
+#include <Arduino.h>
+#include <math.h>
+#include "esp_timer.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include <lvgl.h>
+#include "misc/cache/instance/lv_image_cache.h"
+#include "misc/cache/instance/lv_image_header_cache.h"
+
+#include "bsp/esp-bsp.h"
+#include "bsp/display.h"
+#include "bsp/touch.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_lcd_panel_io.h"
+#include "../gesture/gesture-lvgl.h"
+#include "fps-monitor.h"
+#include "../refresh/refresh-data.h"
+#include "../configui/configlvgl.h"
+#include "../configui/config-save.h"
+#include "../map/map-ui.h"
+#include "../BATTERY/battery-ui.h"
+#include "../audio/audio.h"
+#include "../pins/pin-config.h"
+static esp_lcd_touch_handle_t tp_handle;
+
+#define MAX_TOUCH_POINTS 5
+
+#define LVGL_TICK_PERIOD 5  // ms
+#define MAP_IMAGE_CACHE_SIZE (512 * 1024)
+#define MAP_IMAGE_HEADER_CACHE_COUNT 128
+static lv_display_t *lv_display;
+static lv_indev_t *indev_touchpad;
+static uint16_t touch_x[MAX_TOUCH_POINTS] = { 0 };
+static uint16_t touch_y[MAX_TOUCH_POINTS] = { 0 };
+static uint16_t touch_strength[MAX_TOUCH_POINTS] = { 0 };
+static uint8_t touch_cnt = 0;
+static bool touch_pressed = false;
+static const char * MAP_TOUCH_TAG = "map_touch";
+static bool ignore_gfx_gesture_until_release = false;
+static uint32_t flush_count;
+static uint64_t flush_pixels;
+static uint64_t flush_total_us;
+static uint32_t flush_max_us;
+
+extern "C" void lvgl_ignore_gfx_gesture_until_release(void) {
+    ignore_gfx_gesture_until_release = true;
+}
+
+extern "C" void lvgl_get_and_reset_flush_stats(uint32_t * count, uint64_t * pixels,
+                                                uint64_t * total_us, uint32_t * max_us) {
+    *count = flush_count;
+    *pixels = flush_pixels;
+    *total_us = flush_total_us;
+    *max_us = flush_max_us;
+    flush_count = 0;
+    flush_pixels = 0;
+    flush_total_us = 0;
+    flush_max_us = 0;
+}
+
+
+#if 0 // Arduino_GFX display handles are no longer used.
+#if defined(SCREEN_MIPI)
+extern Arduino_DSI_Display *gfx; // Display handle
+#elif defined(SCREEN_RGB)
+extern Arduino_RGB_Display *gfx; // Display handle
+#else 
+extern Arduino_CO5300 *gfx;
+#endif
+#endif
+
+extern "C" void lvgl_clear_and_refresh_screen(void) {
+    if(lv_display == NULL) {
+        return;
+    }
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(lv_display);
+}
+
+
+static bool poll_touch(uint16_t *x,uint16_t *y,uint16_t *strength,uint8_t *count,uint8_t max_points)
+{
+    *count = 0;
+    esp_lcd_touch_point_data_t points[MAX_TOUCH_POINTS];
+    if(!tp_handle || esp_lcd_touch_read_data(tp_handle)!=ESP_OK ||
+       esp_lcd_touch_get_data(tp_handle,points,count,max_points)!=ESP_OK) return false;
+    for(int i=0;i<*count;i++){
+        x[i]=points[i].x; y[i]=points[i].y;
+        if(strength) strength[i]=points[i].strength;
+    }
+    return *count>0;
+}
+// Preserve the down and release edges even during a slow full-screen redraw.
+// Only this task accesses the CST9217; all LVGL calls remain on the UI task.
+struct TouchSample {
+    uint16_t x[MAX_TOUCH_POINTS],y[MAX_TOUCH_POINTS];
+    uint8_t count;
+};
+static QueueHandle_t touch_queue;
+static void touch_worker(void*){
+    TouchSample sample={};
+    uint8_t previous=0;
+    TickType_t next=xTaskGetTickCount();
+    for(;;){
+        poll_touch(sample.x,sample.y,nullptr,&sample.count,MAX_TOUCH_POINTS);
+        if(sample.count || previous){
+            if(xQueueSend(touch_queue,&sample,0)!=pdTRUE){
+                TouchSample obsolete;
+                xQueueReceive(touch_queue,&obsolete,0);
+                xQueueSend(touch_queue,&sample,0);
+            }
+        }
+        previous=sample.count;
+        vTaskDelayUntil(&next,pdMS_TO_TICKS(10));
+    }
+}
+static bool read_touch_points(uint16_t *x,uint16_t *y,uint16_t *strength,uint8_t *count,uint8_t max_points){
+    if(!touch_queue) return poll_touch(x,y,strength,count,max_points);
+    static TouchSample current={};
+    uint8_t previous=current.count;
+    TouchSample next;
+    if(xQueueReceive(touch_queue,&next,0)==pdTRUE){
+        current=next;
+        // Keep the first contact for gesture origin. Collapse subsequent
+        // intermediate motion events, stopping before the next edge.
+        if(previous && previous==current.count){
+            while(xQueuePeek(touch_queue,&next,0)==pdTRUE && next.count==current.count){
+                xQueueReceive(touch_queue,&current,0);
+            }
+        }
+    }
+    *count=current.count<max_points?current.count:max_points;
+    for(int i=0;i<*count;i++){
+        x[i]=current.x[i]; y[i]=current.y[i];
+        if(strength) strength[i]=1;
+    }
+    return *count>0;
+}
+static int display_idf_get_width(){return 480;}
+static int display_idf_get_height(){return 480;}
+static uint8_t screen_turns;
+static int display_idf_get_rotation(){return 90*screen_turns;}
+static void display_idf_rotate_touch(uint16_t x,uint16_t y,uint16_t *u,uint16_t *v){
+    auto p=screen::to_ui(x<480?x:479,y<480?y:479,screen_turns);
+    *u=p.x; *v=p.y;
+}
+// The original CO5300 initialization writes MADCTL=0xA0 (BSP 270).
+static esp_err_t set_panel_orientation(uint8_t turns){
+    constexpr bsp_display_rotation_t orientation[]={
+        BSP_DISPLAY_ROTATE_270,BSP_DISPLAY_ROTATE_0,BSP_DISPLAY_ROTATE_90,BSP_DISPLAY_ROTATE_180
+    };
+    return bsp_display_rotation_set(orientation[turns]);
+}
+// The attitude canvas is already RGB565. Stream it on CPU0 while CPU1
+// paints the next canvas. LVGL and the worker never own the panel together.
+static constexpr int rows=48;
+static uint16_t *dma[2];
+static SemaphoreHandle_t idle;
+static QueueHandle_t frames;
+static bool direct;
+static esp_lcd_panel_handle_t panel;
+static SemaphoreHandle_t sent;
+static bool on_sent(esp_lcd_panel_io_handle_t,esp_lcd_panel_io_event_data_t*,void*)
+{
+    BaseType_t wake=pdFALSE;
+    xSemaphoreGiveFromISR(sent,&wake);
+    return wake==pdTRUE;
+}
+static void stream_frame(const uint16_t *frame){
+    int64_t start=esp_timer_get_time();
+    for(int y=0;y<480;y+=rows){
+        uint16_t *dst=dma[(y/rows)&1];
+        const uint32_t *src=(const uint32_t*)(frame+y*480);
+        uint32_t *out=(uint32_t*)dst;
+        #pragma GCC unroll 8
+        for(int i=0;i<480*rows/2;i++){
+            uint32_t x=src[i];
+            out[i]=((x&0xff00ff00u)>>8)|((x&0x00ff00ffu)<<8);
+        }
+        if(y) xSemaphoreTake(sent,portMAX_DELAY);
+        ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(panel,0,y,480,y+rows,dst));
+    }
+    xSemaphoreTake(sent,portMAX_DELAY);
+    fps_monitor_frame_presented(esp_timer_get_time()-start);
+}
+static void panel_worker(void*){
+    const uint16_t *frame;
+    while(xQueueReceive(frames,&frame,portMAX_DELAY)){
+        stream_frame(frame);
+        xSemaphoreGive(idle);
+    }
+}
+extern "C" bool lvgl_set_screen_rotation(uint8_t turns){
+    // Called from the settings UI after touch release or a physical key.
+    // All menu transfers are drained by the last-block flush.
+    if(turns>3 || direct) return false;
+    if(turns==screen_turns) return true;
+    if(set_panel_orientation(turns)!=ESP_OK) return false;
+    if(!config_save_set(CONFIG_SAVE_ROTATION,turns)){
+        ESP_ERROR_CHECK(set_panel_orientation(screen_turns));
+        return false;
+    }
+    screen_turns=turns;
+    if(indev_touchpad) lv_indev_wait_release(indev_touchpad);
+    lv_obj_invalidate(lv_screen_active());
+    ESP_LOGI("panel","rotation=%d degrees saved",display_idf_get_rotation());
+    return true;
+}
+void lvgl_set_external_present(bool active){
+    if(direct==active) return;
+    if(direct && idle){
+        xSemaphoreTake(idle,portMAX_DELAY);
+        xSemaphoreGive(idle);
+    }
+    direct=active;
+    battery_ui_set_direct_present(active);
+    // A hidden canvas does not stop LVGL's system layer (FPS, etc.) from
+    // rendering. Keep timers and input running but suspend panel redraws.
+    lv_display_enable_invalidation(lv_display,!active);
+    auto *refresh=lv_display_get_refr_timer(lv_display);
+    if(active) lv_timer_pause(refresh);
+    else {
+        lv_timer_resume(refresh);
+        lv_obj_invalidate(lv_screen_active());
+    }
+}
+bool lvgl_present_external_frame(const uint16_t* frame,uint32_t w,uint32_t h,uint32_t stride){
+    if(!direct || !dma[0] || !dma[1] || !frame || w!=480 || h!=480 || stride!=960) return false;
+    if(!frames || !ges_has_two_buffers()){
+        stream_frame(frame);
+        return true;
+    }
+    xSemaphoreTake(idle,portMAX_DELAY);
+    xQueueSend(frames,&frame,portMAX_DELAY);
+    return true;
+}
+// CO5300 requires even origins and even transfer dimensions.
+static void align_area(lv_event_t *event){
+    auto *a=static_cast<lv_area_t*>(lv_event_get_param(event));
+    a->x1 &= ~1; a->y1 &= ~1;
+    a->x2 |= 1; a->y2 |= 1;
+}
+static bool last_block;
+static int64_t frame_start,block_start;
+static uint8_t *prepared_pixels;
+static void wait_panel(lv_display_t *disp){
+    // LVGL 9.4 partial double buffering waits after drawing the next strip.
+    // Endian-convert that strip while the previous one is still on the bus.
+    // The manual final wait and single-buffer fallback have no next strip.
+    if(!last_block && lv_display_is_double_buffered(disp)){
+        auto *next=lv_display_get_buf_active(disp);
+        prepared_pixels=next->data;
+        lv_draw_sw_rgb565_swap(prepared_pixels,next->header.w*next->header.h);
+    }
+    xSemaphoreTake(sent,portMAX_DELAY);
+    int64_t now=esp_timer_get_time();
+    uint32_t us=now-block_start;
+    flush_count++; flush_total_us+=us;
+    if(us>flush_max_us) flush_max_us=us;
+    if(last_block){
+        fps_monitor_frame_presented(now-frame_start);
+        frame_start=0;
+    }
+}
+static void my_disp_flush(lv_display_t *disp,const lv_area_t *a,uint8_t *pixels){
+    if(direct){lv_display_flush_ready(disp);return;}
+    block_start=esp_timer_get_time();
+    if(!frame_start) frame_start=block_start;
+    last_block=lv_display_flush_is_last(disp);
+    uint32_t n=lv_area_get_size(a);
+    flush_pixels+=n;
+    if(prepared_pixels!=pixels) lv_draw_sw_rgb565_swap(pixels,n);
+    prepared_pixels=nullptr;
+    ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(panel,a->x1,a->y1,a->x2+1,a->y2+1,pixels));
+    // Complete the last transfer now, even if the next redraw is seconds away.
+    if(last_block){
+        wait_panel(disp);
+        lv_display_flush_ready(disp);
+    }
+}
+void my_touchpad_read(lv_indev_t *indev, lv_indev_data_t *data) {
+#if ACTIVE_SCREEN_TYPE == SCREEN_TYPE_WAVESHARE_S3
+    // The attitude/map page polls the same controller in lvgl_check_touch().
+    // Do not consume a second CST9217 report for a menu hidden behind that page.
+    if(ges_show_type != 0) {
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
+#endif
+    touch_pressed = read_touch_points(
+      touch_x, touch_y, touch_strength, &touch_cnt, MAX_TOUCH_POINTS);
+
+    data->continue_reading=touch_queue && uxQueueMessagesWaiting(touch_queue)>0;
+    if (touch_pressed && touch_cnt > 0) {
+        // Convert physical touch coordinates to the current logical screen.
+        uint16_t rotated_x;
+        uint16_t rotated_y;
+        display_idf_rotate_touch(touch_x[0], touch_y[0], &rotated_x, &rotated_y);
+        data->point.x = rotated_x;
+        data->point.y = rotated_y;
+
+        // Raw coordinates before rotation.
+        // data->point.x = touch_x[0];
+        // data->point.y = touch_y[0];
+        data->state = LV_INDEV_STATE_PRESSED;
+        // last_pressed = true;
+        // 每次按下都拼接 String 并输出串口会拖慢刷新，需要调试时再打开。
+        // Serial.println("x: " + String(data->point.x) + ", y: " +String(data->point.y));
+    } else {
+        data->state = LV_INDEV_STATE_RELEASED;
+    }
+}
+
+
+
+
+static void rotate_gesture_delta_to_ui(int32_t physical_dx, int32_t physical_dy,
+                                       int32_t * ui_dx, int32_t * ui_dy)
+{
+    auto delta=screen::to_ui(physical_dx,physical_dy,screen_turns,0);
+    *ui_dx=delta.x; *ui_dy=delta.y;
+}
+static uint16_t gesture_start_ui_y(uint16_t physical_x, uint16_t physical_y)
+{
+    uint16_t ui_x;
+    uint16_t ui_y;
+    display_idf_rotate_touch(physical_x, physical_y, &ui_x, &ui_y);
+    return ui_y;
+}
+
+static bool point_in_gfx_switch_area(uint16_t x, uint16_t y)
+{
+#if REFRESH_LAYOUT_STRIP
+    return x >= STRIP_CENTER_UI_X && x < STRIP_CENTER_UI_X + UI_W &&
+           y >= STRIP_CENTER_UI_Y && y < STRIP_CENTER_UI_Y + UI_H;
+#elif REFRESH_LAYOUT_RECTANGLE
+    int32_t ix = x;
+    int32_t iy = y;
+    return ix >= RECT_LEFT_UI_X && ix < RECT_LEFT_UI_X + UI_W &&
+           iy >= RECT_LEFT_UI_Y && iy < RECT_LEFT_UI_Y + UI_H;
+#else
+    (void)x;
+    (void)y;
+    return true;
+#endif
+}
+
+#if ACTIVE_SCREEN_TYPE == SCREEN_TYPE_AXS15260_452_1280
+static void switch_gfx_screen_by_ui_swipe(int32_t ui_dx, int32_t ui_dy,
+                                          uint16_t start_ui_x, uint16_t start_ui_y)
+{
+    int32_t distance_sq = ui_dx * ui_dx + ui_dy * ui_dy;
+    bool distance_ready =
+        distance_sq >= (GESTURE_DISTANCE_PIXEL * GESTURE_DISTANCE_PIXEL);
+    bool starts_in_switch_area = point_in_gfx_switch_area(start_ui_x, start_ui_y);
+    bool starts_from_ui_bottom = start_ui_y >= display_idf_get_height() * 2 / 3;
+    bool ui_swipe_up = ui_dy < 0 && -ui_dy > abs(ui_dx);
+    bool ui_swipe_left = ui_dx < 0 && -ui_dx > abs(ui_dy);
+    bool ui_swipe_right = ui_dx > 0 && ui_dx > abs(ui_dy);
+
+    Serial.printf("Detected UI gesture: dx:%4d, dy:%4d, start_x:%u, start_y:%u, rotation:%u\n",
+                  int(ui_dx), int(ui_dy), start_ui_x, start_ui_y, display_idf_get_rotation());
+
+    if(distance_ready && starts_in_switch_area && starts_from_ui_bottom && ui_swipe_up) {
+        audio_beep_play();
+        return_to_lvgl();
+        Serial.println("return_to_lvgl");
+    }
+    else if(distance_ready && starts_in_switch_area && ui_swipe_left) {
+        ges_show_type = gfx_next_screen_type(ges_show_type);
+        audio_beep_play();
+        update_gfx_screen();
+        Serial.println("touch from right to left");
+    }
+    else if(distance_ready && starts_in_switch_area && ui_swipe_right) {
+        ges_show_type = gfx_prev_screen_type(ges_show_type);
+        audio_beep_play();
+        update_gfx_screen();
+        Serial.println("touch from left to right");
+    }
+}
+#endif
+
+static void switch_gfx_screen_horizontal(bool next)
+{
+    int old_type = ges_show_type;
+    if(next) {
+        ges_show_type = gfx_next_screen_type(ges_show_type);
+    }
+    else {
+        ges_show_type = gfx_prev_screen_type(ges_show_type);
+    }
+    ESP_LOGI(MAP_TOUCH_TAG, "switch screen %d -> %d next=%d",
+             old_type, ges_show_type, next ? 1 : 0);
+    if(old_type != ges_show_type) {
+        audio_beep_play();
+    }
+    update_gfx_screen();
+}
+
+static float point_distance(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
+{
+    float dx = (float)x1 - (float)x0;
+    float dy = (float)y1 - (float)y0;
+    return sqrtf(dx * dx + dy * dy);
+}
+
+static bool point_in_rect(uint16_t x, uint16_t y, int32_t cx, int32_t cy, int32_t w, int32_t h)
+{
+    return x >= cx - w / 2 && x <= cx + w / 2 &&
+           y >= cy - h / 2 && y <= cy + h / 2;
+}
+
+static bool point_in_map_panel(uint16_t x, uint16_t y)
+{
+#if REFRESH_LAYOUT_RECTANGLE
+    bool in_x = x >= RECT_RIGHT_UI_X && x < RECT_RIGHT_UI_X + UI_W;
+#if RECT_RIGHT_UI_Y > 0
+    bool in_y = y < RECT_RIGHT_UI_Y + UI_H;
+    in_y = y >= RECT_RIGHT_UI_Y && in_y;
+#else
+    bool in_y = y < UI_H;
+#endif
+    return in_x && in_y;
+#elif REFRESH_LAYOUT_STRIP
+    return ges_show_type == 7 &&
+           x >= STRIP_CENTER_UI_X && x < STRIP_CENTER_UI_X + UI_W_MID &&
+           y >= STRIP_CENTER_UI_Y && y < STRIP_CENTER_UI_Y + UI_H_MID;
+#else
+    (void)x;
+    (void)y;
+    return ges_show_type == 7;
+#endif
+}
+
+static int s_map_control_last = 0;
+static uint32_t s_map_control_last_ms = 0;
+static uint32_t s_map_control_next_action_ms = 0;
+static bool s_map_control_action_fired = false;
+
+static int map_control_at(uint16_t x, uint16_t y)
+{
+#if REFRESH_LAYOUT_RECTANGLE
+    int32_t h = UI_H;
+    int32_t w = UI_W;
+    int32_t panel_x = RECT_RIGHT_UI_X;
+    int32_t panel_y = RECT_RIGHT_UI_Y;
+#elif REFRESH_LAYOUT_STRIP
+    int32_t h = UI_H_MID;
+    int32_t w = UI_W_MID;
+    int32_t panel_x = STRIP_CENTER_UI_X;
+    int32_t panel_y = STRIP_CENTER_UI_Y;
+#else
+    int32_t h = display_idf_get_height();
+    int32_t w = display_idf_get_width();
+    int32_t panel_x = 0;
+    int32_t panel_y = 0;
+#endif
+    int32_t zoom_cx = panel_x + w - 70;
+    int32_t zoom_cy = panel_y + h / 2;
+    int32_t zoom_btn = 94;
+
+    if(point_in_rect(x, y, zoom_cx, zoom_cy - 110, zoom_btn, zoom_btn)) return 5;
+    if(point_in_rect(x, y, zoom_cx, zoom_cy, zoom_btn, zoom_btn)) return 6;
+    if(point_in_rect(x, y, zoom_cx, zoom_cy + 110, zoom_btn, zoom_btn)) return 7;
+#if ACTIVE_SCREEN_TYPE == SCREEN_TYPE_AXS15260_452_1280
+    int32_t page_nav_y = panel_y + h - 30;
+    if(point_in_rect(x, y, panel_x + 70, page_nav_y, 64, 64)) return 8;
+    if(point_in_rect(x, y, panel_x + w - 70, page_nav_y, 64, 64)) return 9;
+#endif
+    return 0;
+}
+
+static void perform_map_control_action(int control)
+{
+#if ACTIVE_SCREEN_TYPE == SCREEN_TYPE_AXS15260_452_1280
+    if(control != 8 && control != 9) {
+        audio_beep_play();
+    }
+#else
+    audio_beep_play();
+#endif
+    switch(control) {
+        case 5:
+            map_ui_zoom_in();
+            break;
+        case 6:
+            map_ui_zoom_out();
+            break;
+        case 7:
+            map_ui_center_on_gps();
+            break;
+#if ACTIVE_SCREEN_TYPE == SCREEN_TYPE_AXS15260_452_1280
+        case 8:
+            // Left button behaves like a right swipe: show the previous page.
+            switch_gfx_screen_horizontal(false);
+            break;
+        case 9:
+            // Right button behaves like a left swipe: show the next page.
+            switch_gfx_screen_horizontal(true);
+            break;
+#endif
+        default:
+            break;
+    }
+
+    ESP_LOGI(MAP_TOUCH_TAG, "control=%d", control);
+}
+
+static void reset_map_control_state(void)
+{
+    s_map_control_last = 0;
+    s_map_control_last_ms = 0;
+    s_map_control_next_action_ms = 0;
+    s_map_control_action_fired = false;
+    map_ui_set_control_active(0);
+}
+
+static bool handle_map_control_touch(uint16_t x, uint16_t y)
+{
+    int control = map_control_at(x, y);
+    if(control == 0) {
+        reset_map_control_state();
+        return false;
+    }
+
+    map_ui_set_control_active((uint8_t)control);
+
+    uint32_t now = millis();
+    static const uint32_t FEEDBACK_DELAY_MS = 70;
+    static const uint32_t REPEAT_INTERVAL_MS = 180;
+
+    if(control != s_map_control_last) {
+        s_map_control_last = control;
+        s_map_control_last_ms = now;
+        s_map_control_next_action_ms = now + FEEDBACK_DELAY_MS;
+        s_map_control_action_fired = false;
+        return true;
+    }
+
+#if ACTIVE_SCREEN_TYPE == SCREEN_TYPE_AXS15260_452_1280
+    // Page navigation is deliberately fired once on release.  Switching while
+    // the finger is still down would pass the same touch into the next page.
+    if(control == 8 || control == 9) {
+        return true;
+    }
+#endif
+
+    if((int32_t)(now - s_map_control_next_action_ms) < 0) {
+        return true;
+    }
+
+    if(control == 7 && s_map_control_action_fired) {
+        return true;
+    }
+
+    perform_map_control_action(control);
+    s_map_control_action_fired = true;
+    s_map_control_last = control;
+    s_map_control_last_ms = now;
+    s_map_control_next_action_ms = now + REPEAT_INTERVAL_MS;
+    return true;
+}
+
+static void release_map_control_touch(void)
+{
+    if(s_map_control_last >= 5 && !s_map_control_action_fired) {
+        perform_map_control_action(s_map_control_last);
+    }
+    s_map_control_last = 0;
+    s_map_control_last_ms = 0;
+    s_map_control_next_action_ms = 0;
+    s_map_control_action_fired = false;
+    map_ui_set_control_active(0);
+    map_ui_finish_interaction();
+}
+
+static void log_map_touch_stats(uint8_t point_count, bool pan_event, bool zoom_event)
+{
+    static uint32_t last_log_ms = 0;
+    static uint32_t samples = 0;
+    static uint32_t one_point_samples = 0;
+    static uint32_t two_point_samples = 0;
+    static uint32_t pan_events = 0;
+    static uint32_t zoom_events = 0;
+
+    uint32_t now = millis();
+    if(last_log_ms == 0) {
+        last_log_ms = now;
+    }
+
+    samples++;
+    if(point_count == 1) {
+        one_point_samples++;
+    }
+    else if(point_count >= 2) {
+        two_point_samples++;
+    }
+    if(pan_event) {
+        pan_events++;
+    }
+    if(zoom_event) {
+        zoom_events++;
+    }
+
+    if(now - last_log_ms >= 1000) {
+        ESP_LOGI(MAP_TOUCH_TAG,
+                 "samples=%lu one=%lu two=%lu pan=%lu zoom=%lu last_points=%u",
+                 (unsigned long)samples,
+                 (unsigned long)one_point_samples,
+                 (unsigned long)two_point_samples,
+                 (unsigned long)pan_events,
+                 (unsigned long)zoom_events,
+                 (unsigned)point_count);
+        samples = 0;
+        one_point_samples = 0;
+        two_point_samples = 0;
+        pan_events = 0;
+        zoom_events = 0;
+        last_log_ms = now;
+    }
+}
+
+static bool handle_map_touch_sample(bool pressed, const uint16_t * raw_x,
+                                    const uint16_t * raw_y, uint8_t point_count)
+{
+    static bool active = false;
+    static bool edge_candidate = false;
+    static bool control_active = false;
+    static bool map_drag_active = false;
+    static bool map_drag_block_logged = false;
+    static uint16_t start_x = 0;
+    static uint16_t start_y = 0;
+    static uint16_t last_x = 0;
+    static uint16_t last_y = 0;
+    static uint16_t raw_start_x = 0;
+    static uint16_t raw_start_y = 0;
+    static uint16_t raw_last_x = 0;
+    static uint16_t raw_last_y = 0;
+    static uint32_t press_start_ms = 0;
+    static uint32_t last_drag_log_ms = 0;
+    static uint32_t last_pressed_seen_ms = 0;
+    static uint32_t drag_move_count = 0;
+
+    if(!pressed || point_count == 0) {
+        if(!active) {
+            log_map_touch_stats(0, false, false);
+            return false;
+        }
+
+        uint32_t now = millis();
+        static const uint32_t MAP_TOUCH_RELEASE_GRACE_MS = 120;
+        if(active && last_pressed_seen_ms != 0 &&
+           now - last_pressed_seen_ms < MAP_TOUCH_RELEASE_GRACE_MS) {
+            log_map_touch_stats(0, false, false);
+            return true;
+        }
+
+        log_map_touch_stats(0, false, false);
+        if(active) {
+            int32_t dx = (int32_t)last_x - (int32_t)start_x;
+            int32_t dy = (int32_t)last_y - (int32_t)start_y;
+            ESP_LOGI(MAP_TOUCH_TAG,
+                     "touch up mode=%s held=%lums dx=%ld dy=%ld edge=%d control=%d moves=%lu",
+                     control_active ? "control" : (map_drag_active ? "drag" : "gesture"),
+                     (unsigned long)(now - press_start_ms),
+                     (long)dx,
+                     (long)dy,
+                     edge_candidate ? 1 : 0,
+                     control_active ? 1 : 0,
+                     (unsigned long)drag_move_count);
+        }
+        if(control_active) {
+            release_map_control_touch();
+        }
+        else if(map_drag_active) {
+            map_ui_finish_interaction();
+        }
+        else if(active) {
+            int32_t visual_dx = (int32_t)last_x - (int32_t)start_x;
+            int32_t visual_dy = (int32_t)last_y - (int32_t)start_y;
+            int32_t physical_dx = (int32_t)raw_last_x - (int32_t)raw_start_x;
+            int32_t physical_dy = (int32_t)raw_last_y - (int32_t)raw_start_y;
+            int32_t ui_dx;
+            int32_t ui_dy;
+            rotate_gesture_delta_to_ui(physical_dx, physical_dy, &ui_dx, &ui_dy);
+            int32_t distance_sq = ui_dx * ui_dx + ui_dy * ui_dy;
+            bool distance_ready =
+                distance_sq >= (GESTURE_DISTANCE_PIXEL * GESTURE_DISTANCE_PIXEL);
+            bool horizontal = abs(ui_dx) > abs(ui_dy);
+            bool starts_from_bottom = start_y >= display_idf_get_height() * 2 / 3;
+
+            ESP_LOGI(MAP_TOUCH_TAG,
+                     "map edge gesture visual_dx=%ld visual_dy=%ld ui_dx=%ld ui_dy=%ld edge=%d",
+                     (long)visual_dx,
+                     (long)visual_dy,
+                     (long)ui_dx,
+                     (long)ui_dy,
+                     edge_candidate ? 1 : 0);
+
+            if(!REFRESH_LAYOUT_RECTANGLE &&
+               distance_ready && starts_from_bottom && ui_dy < 0 && -ui_dy > abs(ui_dx)) {
+                audio_beep_play();
+                return_to_lvgl();
+            }
+            else if(!REFRESH_LAYOUT_RECTANGLE &&
+                    edge_candidate && distance_ready && horizontal) {
+                switch_gfx_screen_horizontal(ui_dx < 0);
+            }
+            else {
+                release_map_control_touch();
+            }
+        }
+        else if(active) {
+            release_map_control_touch();
+        }
+
+        active = false;
+        edge_candidate = false;
+        control_active = false;
+        map_drag_active = false;
+        map_drag_block_logged = false;
+        last_drag_log_ms = 0;
+        last_pressed_seen_ms = 0;
+        drag_move_count = 0;
+        return true;
+    }
+
+    last_pressed_seen_ms = millis();
+
+    uint16_t ui_x[MAX_TOUCH_POINTS] = {0};
+    uint16_t ui_y[MAX_TOUCH_POINTS] = {0};
+    for(uint8_t i = 0; i < point_count; i++) {
+        display_idf_rotate_touch(raw_x[i], raw_y[i], &ui_x[i], &ui_y[i]);
+    }
+
+    if(!active && !point_in_map_panel(ui_x[0], ui_y[0])) {
+        reset_map_control_state();
+        return false;
+    }
+
+    if(point_count == 1 && (!active || control_active) &&
+       handle_map_control_touch(ui_x[0], ui_y[0])) {
+        active = true;
+        edge_candidate = false;
+        control_active = true;
+        map_drag_active = false;
+        start_x = ui_x[0];
+        start_y = ui_y[0];
+        last_x = ui_x[0];
+        last_y = ui_y[0];
+        raw_start_x = raw_x[0];
+        raw_start_y = raw_y[0];
+        raw_last_x = raw_x[0];
+        raw_last_y = raw_y[0];
+        press_start_ms = millis();
+        ESP_LOGI(MAP_TOUCH_TAG, "touch down control x=%u y=%u", ui_x[0], ui_y[0]);
+        log_map_touch_stats(point_count, true, false);
+        return true;
+    }
+
+    if(point_count >= 2) {
+        control_active = false;
+        map_drag_active = false;
+        active = true;
+        edge_candidate = false;
+        log_map_touch_stats(point_count, false, false);
+        return true;
+    }
+
+    if(!active) {
+        active = true;
+        control_active = false;
+        map_drag_active = false;
+        start_x = ui_x[0];
+        start_y = ui_y[0];
+        last_x = ui_x[0];
+        last_y = ui_y[0];
+        raw_start_x = raw_x[0];
+        raw_start_y = raw_y[0];
+        raw_last_x = raw_x[0];
+        raw_last_y = raw_y[0];
+        press_start_ms = millis();
+        map_drag_block_logged = false;
+        last_drag_log_ms = 0;
+        drag_move_count = 0;
+        edge_candidate =
+            start_x <= display_idf_get_width() / 8 ||
+            start_x >= display_idf_get_width() - display_idf_get_width() / 8;
+        ESP_LOGI(MAP_TOUCH_TAG, "touch down map x=%u y=%u edge=%d",
+                 start_x, start_y, edge_candidate ? 1 : 0);
+        log_map_touch_stats(point_count, false, false);
+        return true;
+    }
+
+    uint32_t now = millis();
+    int32_t dx = (int32_t)ui_x[0] - (int32_t)last_x;
+    int32_t dy = (int32_t)ui_y[0] - (int32_t)last_y;
+    int32_t total_dx = (int32_t)ui_x[0] - (int32_t)start_x;
+    int32_t total_dy = (int32_t)ui_y[0] - (int32_t)start_y;
+    int32_t total_distance_sq = total_dx * total_dx + total_dy * total_dy;
+    static const uint32_t MAP_DRAG_HOLD_MS = 180;
+    bool hold_ready = now - press_start_ms >= MAP_DRAG_HOLD_MS;
+    bool still_drag_candidate =
+        total_distance_sq <= (GESTURE_DISTANCE_PIXEL * GESTURE_DISTANCE_PIXEL);
+
+    if(!map_drag_active && hold_ready && still_drag_candidate) {
+        map_drag_active = true;
+        edge_candidate = false;
+        last_x = ui_x[0];
+        last_y = ui_y[0];
+        last_drag_log_ms = now;
+        drag_move_count = 0;
+        ESP_LOGI(MAP_TOUCH_TAG,
+                 "drag start held=%lums x=%u y=%u total_dx=%ld total_dy=%ld",
+                 (unsigned long)(now - press_start_ms),
+                 ui_x[0],
+                 ui_y[0],
+                 (long)total_dx,
+                 (long)total_dy);
+        log_map_touch_stats(point_count, false, false);
+        return true;
+    }
+
+    if(!map_drag_active && hold_ready && !still_drag_candidate && !map_drag_block_logged) {
+        map_drag_block_logged = true;
+        ESP_LOGI(MAP_TOUCH_TAG,
+                 "drag blocked held=%lums total_dx=%ld total_dy=%ld dist2=%ld limit2=%ld",
+                 (unsigned long)(now - press_start_ms),
+                 (long)total_dx,
+                 (long)total_dy,
+                 (long)total_distance_sq,
+                 (long)(GESTURE_DISTANCE_PIXEL * GESTURE_DISTANCE_PIXEL));
+    }
+
+    if(map_drag_active) {
+        if(abs(dx) >= 2 || abs(dy) >= 2) {
+            map_ui_pan_by_pixels(dx * 2, dy * 2);
+            map_ui_finish_interaction();
+            drag_move_count++;
+            if(last_drag_log_ms == 0 || now - last_drag_log_ms >= 500) {
+                last_drag_log_ms = now;
+                ESP_LOGI(MAP_TOUCH_TAG,
+                         "drag move count=%lu dx=%ld dy=%ld total_dx=%ld total_dy=%ld",
+                         (unsigned long)drag_move_count,
+                         (long)dx,
+                         (long)dy,
+                         (long)total_dx,
+                         (long)total_dy);
+            }
+        }
+        last_x = ui_x[0];
+        last_y = ui_y[0];
+        log_map_touch_stats(point_count, true, false);
+        return true;
+    }
+
+    last_x = ui_x[0];
+    last_y = ui_y[0];
+    raw_last_x = raw_x[0];
+    raw_last_y = raw_y[0];
+    log_map_touch_stats(point_count, false, false);
+    return true;
+}
+
+void lvgl_touch_init(){
+    bsp_display_cfg_t cfg={};
+    cfg.touch_flags.swap_xy=true;
+    cfg.touch_flags.mirror_y=true;
+    ESP_ERROR_CHECK(bsp_i2c_init());
+    if(bsp_touch_new(&cfg,&tp_handle)!=ESP_OK) ESP_LOGE("touch","CST9217 unavailable");
+}
+void lvgl_display_init(){
+    lvgl_touch_init();
+    lv_init();
+    lv_image_cache_resize(MAP_IMAGE_CACHE_SIZE, true);
+    lv_image_header_cache_resize(MAP_IMAGE_HEADER_CACHE_COUNT, true);
+    ESP_LOGI("lvgl_display",
+             "LV image cache configured: compile=%u runtime=%u header=%u",
+             (unsigned)LV_CACHE_DEF_SIZE,
+             (unsigned)MAP_IMAGE_CACHE_SIZE,
+             (unsigned)MAP_IMAGE_HEADER_CACHE_COUNT);
+
+    lv_display = lv_display_create(display_idf_get_width(), display_idf_get_height());
+    lv_display_set_flush_cb(lv_display, my_disp_flush);
+    constexpr int bytes=480*rows*2;
+    bsp_display_config_t cfg={};
+    cfg.max_transfer_sz=bytes;
+    esp_lcd_panel_io_handle_t io;
+    ESP_ERROR_CHECK(bsp_display_new(&cfg,&panel,&io));
+    screen_turns=config_save_get(CONFIG_SAVE_ROTATION);
+    ESP_ERROR_CHECK(set_panel_orientation(screen_turns));
+    ESP_LOGI("panel","rotation=%d degrees",display_idf_get_rotation());
+    int brightness = config_save_get(CONFIG_SAVE_BRIGHTNESS);
+    ESP_ERROR_CHECK(bsp_display_brightness_set(brightness));
+    ESP_LOGI("panel","brightness=%d%%",brightness);
+    sent=xSemaphoreCreateBinary();
+    assert(sent);
+    esp_lcd_panel_io_callbacks_t cb={};
+    cb.on_color_trans_done=on_sent;
+    ESP_ERROR_CHECK(esp_lcd_panel_io_register_event_callbacks(io,&cb,nullptr));
+    // Separate storage is essential even when my_disp_flush discards the
+    // result: LVGL writes into its draw buffers before calling the flush hook.
+    // At 288 pixels wide this fits 80 rows per DMA block, six per scroll.
+    constexpr int menu_bytes=bytes;
+    constexpr auto caps=MALLOC_CAP_INTERNAL|MALLOC_CAP_DMA;
+    auto *buffer=heap_caps_malloc(menu_bytes,caps);
+    auto *second=heap_caps_malloc(menu_bytes,caps);
+    assert(buffer);
+    lv_display_set_flush_wait_cb(lv_display,wait_panel);
+    lv_display_add_event_cb(lv_display,align_area,LV_EVENT_INVALIDATE_AREA,nullptr);
+    lv_display_set_buffers(lv_display,buffer,second,menu_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL);
+    dma[0]=(uint16_t*)heap_caps_malloc(bytes,caps);
+    dma[1]=(uint16_t*)heap_caps_malloc(bytes,caps);
+    if(!dma[0] || !dma[1]){
+        heap_caps_free(dma[0]); heap_caps_free(dma[1]);
+        dma[0]=dma[1]=nullptr;
+    }
+    ESP_LOGI("panel","LVGL=%d direct=%d free internal=%u",second?2:1,dma[0]?2:0,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    idle=xSemaphoreCreateBinary();
+    if(idle){
+        xSemaphoreGive(idle);
+        frames=xQueueCreate(1,sizeof(const uint16_t*));
+        if(frames && xTaskCreatePinnedToCore(panel_worker,"panel",4096,nullptr,4,nullptr,0)!=pdPASS){
+            vQueueDelete(frames);
+            frames=nullptr;
+        }
+    }
+    touch_queue=xQueueCreate(16,sizeof(TouchSample));
+    if(touch_queue && xTaskCreatePinnedToCore(touch_worker,"touch",4096,nullptr,3,nullptr,0)!=pdPASS){
+        vQueueDelete(touch_queue);
+        touch_queue=nullptr;
+    }
+    fps_monitor_init();
+
+    indev_touchpad = lv_indev_create();
+    lv_indev_set_type(indev_touchpad, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(indev_touchpad, my_touchpad_read);
+    lv_timer_set_period(lv_indev_get_read_timer(indev_touchpad),10);
+    // lv_indev_set_read_cb(indev_touchpad, double_touch_read);
+
+
+    lv_tick_set_cb([]() -> uint32_t { return esp_timer_get_time()/1000; });
+
+    /*
+     * 默认刷新定时器 16ms 与主循环周期对不上，帧间隔会在 16/33ms 之间跳动。
+     * 改短后只要有脏区就立即渲染，实际帧率由 flush 中的 VSYNC 等待限制在屏幕刷新率。
+     */
+    lv_timer_set_period(lv_display_get_refr_timer(lv_display), 5);
+
+    lv_display_set_dpi(lv_display, 150);
+    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_black(), 0);
+
+}
+
+/*
+ * GFX 页面主循环让出 CPU。原来每圈固定 delay(5)，会直接叠加到帧间隔上。
+ * 现在只保证每圈至少间隔 GFX_LOOP_MIN_PERIOD_MS：
+ * - 有画面刷新时，flush 已经阻塞等待过 VSYNC，一圈远超 5ms，只再让出 1 tick；
+ * - 画面没变化时，避免主循环空转把传感器/触摸 I2C 读得过于频繁。
+ */
+#define GFX_LOOP_MIN_PERIOD_MS 5
+static inline void gfx_loop_yield(void)
+{
+    static TickType_t last_loop_tick = 0;
+    const TickType_t min_period = pdMS_TO_TICKS(GFX_LOOP_MIN_PERIOD_MS);
+    TickType_t elapsed = xTaskGetTickCount() - last_loop_tick;
+    vTaskDelay(elapsed < min_period ? min_period - elapsed : 1);
+    last_loop_tick = xTaskGetTickCount();
+}
+
+void lvgl_check_touch(){
+    // When a GFX page is active, poll touch for gestures and map controls.
+    if(ges_show_type != 0 ){
+        //Serial.println("ges_show_type != 0");
+
+        static uint16_t first_touch_x = 0xffffu;
+        static uint16_t first_touch_y = 0xffffu;
+        static uint16_t last_touch_x = 0xffffu;
+        static uint16_t last_touch_y = 0xffffu;
+        static bool lastPressed = false;
+#if ACTIVE_SCREEN_TYPE == SCREEN_TYPE_AXS15260_452_1280
+        static uint32_t last_touch_seen_ms = 0;
+#endif
+        uint16_t raw_x[MAX_TOUCH_POINTS] = {0};
+        uint16_t raw_y[MAX_TOUCH_POINTS] = {0};
+        uint16_t touch_x = 0;
+        uint16_t touch_y = 0;
+        uint8_t touch_cnt = 0;
+
+        bool pressed = read_touch_points(
+            raw_x, raw_y, NULL, &touch_cnt, MAX_TOUCH_POINTS);
+        if(touch_cnt > 0) {
+            touch_x = raw_x[0];
+            touch_y = raw_y[0];
+        }
+
+#if REFRESH_LAYOUT_RECTANGLE
+        if(!ignore_gfx_gesture_until_release &&
+           handle_map_touch_sample(pressed, raw_x, raw_y, touch_cnt)) {
+            ges_show_handler();
+            gfx_loop_yield();
+            return;
+        }
+#else
+        if(ges_show_type == 7 && !ignore_gfx_gesture_until_release) {
+            handle_map_touch_sample(pressed, raw_x, raw_y, touch_cnt);
+            ges_show_handler();
+            gfx_loop_yield();
+            return;
+        }
+#endif
+
+        if(ignore_gfx_gesture_until_release){
+            if(!pressed){
+                ignore_gfx_gesture_until_release = false;
+                lastPressed = false;
+                first_touch_x = 0xffffu;
+                first_touch_y = 0xffffu;
+                last_touch_x = 0xffffu;
+                last_touch_y = 0xffffu;
+#if ACTIVE_SCREEN_TYPE == SCREEN_TYPE_AXS15260_452_1280
+                last_touch_seen_ms = 0;
+#endif
+            }
+            ges_show_handler();
+            gfx_loop_yield();
+            return;
+        }
+    
+
+#if ACTIVE_SCREEN_TYPE == SCREEN_TYPE_AXS15260_452_1280
+        uint32_t now = millis();
+        static const uint32_t TOUCH_RELEASE_GRACE_MS = 50;
+        if(pressed == true) {
+            uint16_t ui_x;
+            uint16_t ui_y;
+            display_idf_rotate_touch(touch_x, touch_y, &ui_x, &ui_y);
+
+            if(lastPressed == false && !point_in_gfx_switch_area(ui_x, ui_y)) {
+                update_gfx_screen();
+            }
+            else {
+                if(lastPressed == false) {
+                    first_touch_x = touch_x;
+                    first_touch_y = touch_y;
+                    lastPressed = true;
+                }
+                last_touch_x = touch_x;
+                last_touch_y = touch_y;
+                last_touch_seen_ms = now;
+            }
+        }
+        else if(lastPressed == false) {
+            update_gfx_screen();
+        }
+        else if(now - last_touch_seen_ms < TOUCH_RELEASE_GRACE_MS) {
+            pressed = true;
+        }
+
+        if(pressed == false && lastPressed == true) {
+            int32_t physical_dx = (int32_t)last_touch_x - (int32_t)first_touch_x;
+            int32_t physical_dy = (int32_t)last_touch_y - (int32_t)first_touch_y;
+            int32_t ui_dx;
+            int32_t ui_dy;
+            rotate_gesture_delta_to_ui(physical_dx, physical_dy, &ui_dx, &ui_dy);
+            uint16_t start_ui_x;
+            uint16_t start_ui_y;
+            display_idf_rotate_touch(first_touch_x, first_touch_y, &start_ui_x, &start_ui_y);
+            switch_gfx_screen_by_ui_swipe(ui_dx, ui_dy, start_ui_x, start_ui_y);
+            lastPressed = false;
+            first_touch_x = 0xffffu;
+            first_touch_y = 0xffffu;
+            last_touch_x = 0xffffu;
+            last_touch_y = 0xffffu;
+            last_touch_seen_ms = 0;
+        }
+
+        ges_show_handler();
+        gfx_loop_yield();
+        return;
+    }
+
+#else
+        //Serial.printf("pressed= %d\n" , pressed);
+        static uint32_t last_contact = 0;
+        if(pressed==true){
+            if(lastPressed==false){
+                first_touch_x = touch_x;
+                first_touch_y = touch_y;
+                lastPressed = true;
+            }
+            last_touch_x = touch_x;
+            last_touch_y = touch_y;
+
+            last_contact = millis();
+        }
+        else if(millis()-last_contact >= TOUCH_SLIDE_COOLDOWN_TIME){
+            update_gfx_screen();
+        }
+        else {
+            pressed = true;
+        }
+        //Serial.println("pressed= %d, lastPressed= %d\n" , pressed, lastPressed);
+        if(pressed==false && lastPressed==true){
+            int32_t physical_dx = (int32_t)last_touch_x - (int32_t)first_touch_x;
+            int32_t physical_dy = (int32_t)last_touch_y - (int32_t)first_touch_y;
+            int32_t ui_dx;
+            int32_t ui_dy;
+            rotate_gesture_delta_to_ui(physical_dx, physical_dy, &ui_dx, &ui_dy);
+
+            int32_t distance_sq = ui_dx * ui_dx + ui_dy * ui_dy;
+            bool distance_ready =
+                distance_sq >= (GESTURE_DISTANCE_PIXEL * GESTURE_DISTANCE_PIXEL);
+            uint16_t start_ui_x;
+            uint16_t start_ui_y;
+            display_idf_rotate_touch(first_touch_x, first_touch_y, &start_ui_x, &start_ui_y);
+            bool starts_in_switch_area = point_in_gfx_switch_area(start_ui_x, start_ui_y);
+            bool starts_from_ui_bottom = start_ui_y >= display_idf_get_height() * 2 / 3;
+            bool ui_swipe_up = ui_dy < 0 && -ui_dy > abs(ui_dx);
+            bool ui_swipe_left = ui_dx < 0 && -ui_dx > abs(ui_dy);
+            bool ui_swipe_right = ui_dx > 0 && ui_dx > abs(ui_dy);
+            Serial.printf("Detected UI gesture: dx:%4d, dy:%4d, start_x:%u, start_y:%u, rotation:%u\n",
+                          int(ui_dx), int(ui_dy), start_ui_x, start_ui_y, display_idf_get_rotation());
+
+            // Swipe up from the bottom returns to the LVGL config screen.
+
+            if(distance_ready && starts_in_switch_area && starts_from_ui_bottom && ui_swipe_up) {
+                audio_beep_play();
+                return_to_lvgl();
+                Serial.println("return_to_lvgl");
+                
+            }
+            if(distance_ready && starts_in_switch_area && ui_swipe_left) {
+                ges_show_type = gfx_next_screen_type(ges_show_type);
+                audio_beep_play();
+                update_gfx_screen();
+                Serial.println("touch from right to left");
+            }
+            if(distance_ready && starts_in_switch_area && ui_swipe_right) {
+                ges_show_type = gfx_prev_screen_type(ges_show_type);
+                audio_beep_play();
+                update_gfx_screen();
+                Serial.println("touch from left to right");
+            }
+            lastPressed = false;
+        }
+    }
+#endif
+    ges_show_handler();
+    gfx_loop_yield();
+}
+
