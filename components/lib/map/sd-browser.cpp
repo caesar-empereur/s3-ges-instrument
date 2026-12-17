@@ -1,7 +1,10 @@
 #include "sd-browser.h"
+#include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "freertos/idf_additions.h"
 #include <dirent.h>
 #include <sys/stat.h>
 #include <stdio.h>
@@ -99,6 +102,10 @@ static void browser_worker(void *)
     for(;;) {
         if(xQueueReceive(request_queue, &request, portMAX_DELAY) != pdTRUE) continue;
         scan(request, result);
+        ESP_LOGI("sd_browser","page=%lu entries=%u fs=%s total=%llu result=%s stack_free=%u",
+                 (unsigned long)result.page,result.count,result.info.filesystem,
+                 (unsigned long long)result.info.total_bytes,esp_err_to_name(result.error),
+                 (unsigned)uxTaskGetStackHighWaterMark(nullptr));
         xQueueOverwrite(result_queue, &result);
     }
 }
@@ -106,12 +113,17 @@ static void browser_worker(void *)
 bool sd_browser_init(void)
 {
     if(request_queue) return true;
-    request_queue = xQueueCreate(1, sizeof(BrowserRequest));
-    result_queue = xQueueCreate(1, sizeof(sd_browser_result_t));
+    constexpr uint32_t caps=MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    ESP_LOGI("sd_browser","start: largest internal=%u external=%u",
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(caps));
+    request_queue = xQueueCreateWithCaps(1, sizeof(BrowserRequest), caps);
+    result_queue = xQueueCreateWithCaps(1, sizeof(sd_browser_result_t), caps);
     if(request_queue && result_queue &&
-       xTaskCreate(browser_worker, "sd_browser", 8192, nullptr, 1, nullptr) == pdPASS) return true;
-    if(request_queue) vQueueDelete(request_queue);
-    if(result_queue) vQueueDelete(result_queue);
+       xTaskCreateWithCaps(browser_worker, "sd_browser", 12288, nullptr, 1, nullptr, caps) == pdPASS) return true;
+    ESP_LOGE("sd_browser","allocation failed: request=%d result=%d",!!request_queue,!!result_queue);
+    if(request_queue) vQueueDeleteWithCaps(request_queue);
+    if(result_queue) vQueueDeleteWithCaps(result_queue);
     request_queue = result_queue = nullptr;
     return false;
 }

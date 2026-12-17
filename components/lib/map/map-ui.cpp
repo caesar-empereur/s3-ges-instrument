@@ -9,6 +9,8 @@
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/idf_additions.h"
+#include <atomic>
 #include "freertos/task.h"
 #include <lvgl.h>
 #include "misc/cache/instance/lv_image_cache.h"
@@ -45,7 +47,7 @@ static uint8_t * s_tile_rgb565[9];
 static char s_tile_paths[9][MAP_SD_LVGL_TILE_PATH_MAX];
 static char s_tile_keys[9][28];
 static char s_tile_source[9];
-static volatile uint8_t s_tile_load_state[9];
+static std::atomic<uint8_t> s_tile_load_state[9]{};
 static bool s_tile_load_result[9];
 static char s_tile_load_keys[9][28];
 static uint8_t * s_tile_cache_rgb565[MAP_UI_TILE_MEMORY_CACHE_COUNT];
@@ -386,6 +388,10 @@ static void tile_loader_task(void * arg)
             continue;
         }
 
+        if(request.idx == -1) {
+            map_sd_mount_once();
+            continue;
+        }
         if(request.idx < 0 || request.idx >= 9) {
             continue;
         }
@@ -394,6 +400,12 @@ static void tile_loader_task(void * arg)
         bool ok = read_rgb565_tile_into_buffer(request.path, request.idx);
         snprintf(s_tile_load_keys[request.idx], sizeof(s_tile_load_keys[request.idx]),
                  "%s", request.key);
+        static bool reported;
+        if(ok && !reported) {
+            ESP_LOGI(TAG,"tile read: %s bytes=%d stack_free=%u",request.path,(int)TILE_BYTES_RGB565,
+                     (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+            reported=true;
+        }
         s_tile_load_result[request.idx] = ok;
         s_tile_load_state[request.idx] = TILE_LOAD_DONE;
     }
@@ -402,7 +414,7 @@ static void tile_loader_task(void * arg)
 static void ensure_tile_loader_task(void)
 {
     if(s_tile_load_queue == NULL) {
-        s_tile_load_queue = xQueueCreate(MAP_UI_TILE_LOAD_QUEUE_LENGTH, sizeof(TileLoadRequest));
+        s_tile_load_queue = xQueueCreateWithCaps(MAP_UI_TILE_LOAD_QUEUE_LENGTH, sizeof(TileLoadRequest), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if(s_tile_load_queue == NULL) {
             ESP_LOGE(TAG, "Failed to create tile load queue");
             return;
@@ -410,8 +422,12 @@ static void ensure_tile_loader_task(void)
     }
 
     if(s_tile_load_task == NULL) {
-        BaseType_t ret = xTaskCreatePinnedToCore(
-            tile_loader_task, "map_tile", 4096, NULL, 3, &s_tile_load_task, 0);
+        ESP_LOGI(TAG,"loader: largest internal=%u PSRAM free=%u",
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+        BaseType_t ret = xTaskCreatePinnedToCoreWithCaps(
+            tile_loader_task, "map_tile", 10240, NULL, 3, &s_tile_load_task, 0,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if(ret != pdPASS) {
             ESP_LOGE(TAG, "Failed to create tile loader task");
             s_tile_load_task = NULL;
@@ -435,12 +451,13 @@ static bool queue_rgb565_tile_load(int32_t idx, const char * key, const char * p
     request.idx = idx;
     snprintf(request.key, sizeof(request.key), "%s", key);
     snprintf(request.path, sizeof(request.path), "%s", path);
+    // Publish before waking the other core so a fast read cannot be
+    // overwritten with QUEUED after the worker has already reported DONE.
+    s_tile_load_state[idx] = TILE_LOAD_QUEUED;
     if(xQueueSend(s_tile_load_queue, &request, 0) != pdTRUE) {
+        s_tile_load_state[idx] = TILE_LOAD_IDLE;
         return false;
     }
-
-    snprintf(s_tile_load_keys[idx], sizeof(s_tile_load_keys[idx]), "%s", key);
-    s_tile_load_state[idx] = TILE_LOAD_QUEUED;
     return true;
 }
 
@@ -515,7 +532,7 @@ static void swap_tile_slots(int32_t a, int32_t b)
     memcpy(s_tile_load_keys[b], load_key_tmp, sizeof(s_tile_load_keys[b]));
 
     uint8_t state_tmp = s_tile_load_state[a];
-    s_tile_load_state[a] = s_tile_load_state[b];
+    s_tile_load_state[a] = s_tile_load_state[b].load();
     s_tile_load_state[b] = state_tmp;
 }
 
@@ -1121,24 +1138,18 @@ void map_ui_finish_interaction(void)
 
 // SD initialization can block for hundreds of milliseconds with no card.
 // The map already polls once per second; let the next refresh pick up success.
-static void mount_for_map(void *){
-    for(;;){
-        ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
-        map_sd_mount_once();
-    }
-}
 static bool map_card_ready(){
     if(map_sd_is_mounted()) return true;
-    static TaskHandle_t task=nullptr;
     static uint32_t retry_after=0;
     uint32_t now=millis();
     if((int32_t)(now-retry_after)>=0){
         retry_after=now+3000;
-        if(!task && xTaskCreate(mount_for_map,"map_mount",4608,nullptr,1,&task)!=pdPASS){
-            task=nullptr;
-            return false;
+        ensure_tile_loader_task();
+        if(s_tile_load_task){
+            TileLoadRequest mount={};
+            mount.idx=-1;
+            xQueueSend(s_tile_load_queue,&mount,0);
         }
-        xTaskNotifyGive(task);
     }
     return false;
 }
@@ -1403,7 +1414,18 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
     }
     else {
         lv_obj_set_style_text_color(s_status_label, lv_color_hex(0xFFF2A8), 0);
-        lv_label_set_text_fmt(s_status_label, "Offline  Z%u", (unsigned)s_zoom);
+        int visible=0;
+        for(auto *img:s_tile_img) if(!lv_obj_has_flag(img,LV_OBJ_FLAG_HIDDEN)) ++visible;
+        if(!mounted && !s_tile_load_task) lv_label_set_text(s_status_label,"SD worker unavailable");
+        else if(!mounted) lv_label_set_text_fmt(s_status_label,"SD: %s",map_sd_last_error());
+        else if(!s_tile_load_task) lv_label_set_text(s_status_label,"Tile worker unavailable");
+        else if(!visible) lv_label_set_text(s_status_label,more_tiles_pending?"Loading tiles...":"No tiles here");
+        else lv_label_set_text_fmt(s_status_label, "Offline  Z%u", (unsigned)s_zoom);
+        static int previous=-1;
+        if(previous!=visible){
+            ESP_LOGI(TAG,"z%u visible=%d mounted=%d pending=%d",(unsigned)s_zoom,visible,mounted,more_tiles_pending);
+            previous=visible;
+        }
     }
     lv_label_set_text_fmt(s_position_label, "%.5f, %.5f", lat, lon);
     update_gps_marker_position(gps_data,

@@ -2,6 +2,9 @@
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "esp_heap_caps.h"
 #include "esp_vfs_fat.h"
 #include "sdmmc_cmd.h"
 #include "driver/gpio.h"
@@ -50,6 +53,8 @@ static esp_err_t mount_once_unlocked(void)
         .format_if_mount_failed = false,
         .max_files = 16,
         .allocation_unit_size = 16 * 1024,
+        .disk_status_check_enable = false,
+        .use_one_fat = false,
     };
 
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
@@ -89,6 +94,9 @@ static esp_err_t mount_once_unlocked(void)
              MAP_SD_MOUNT_POINT, PIN_SDMMC_CLK, PIN_SDMMC_CMD, PIN_SDMMC_D0,
              PIN_SDMMC_D1, PIN_SDMMC_D2, PIN_SDMMC_D3);
 
+    ESP_LOGI(TAG,"internal free=%u largest DMA=%u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
     sdmmc_card_t * mounted_card = nullptr;
     ret = esp_vfs_fat_sdmmc_mount(MAP_SD_MOUNT_POINT, &host, &slot_config,
                                   &mount_config, &mounted_card);
@@ -115,11 +123,12 @@ static esp_err_t mount_once_unlocked(void)
 
 esp_err_t map_sd_mount_once(void)
 {
-    // The map and GPX worker may request the first mount concurrently.
-    static std::atomic_flag mounting = ATOMIC_FLAG_INIT;
-    if(mounting.test_and_set()) return ESP_ERR_INVALID_STATE;
+    // Only I/O workers call this. Let concurrent readers share the first mount.
+    static StaticSemaphore_t storage;
+    static SemaphoreHandle_t lock=xSemaphoreCreateMutexStatic(&storage);
+    if(!xSemaphoreTake(lock,pdMS_TO_TICKS(5000))) return ESP_ERR_TIMEOUT;
     esp_err_t result = mount_once_unlocked();
-    mounting.clear();
+    xSemaphoreGive(lock);
     return result;
 }
 
