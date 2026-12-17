@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <esp_heap_caps.h>
 #include <lvgl.h>
 #include "gyro/qmi.h"
 #include "button/button.h"
@@ -80,6 +81,9 @@ void system_up_ui_lvgl(){
 
 
 void setup() {
+    // LVGL allocates many small objects via libc. Keep internal SRAM available
+    // for Wi-Fi/BT controller tasks and DMA buffers even after menu rebuilds.
+    heap_caps_malloc_extmem_enable(0);
     config_save_init();
     lvgl_display_init();
     battery_init();

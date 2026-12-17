@@ -1,224 +1,216 @@
 #include "wifi-station.h"
-
-#if WIRELESS_WIFI_ENABLED
-
-#include <string.h>
-
-#include "esp_event.h"
-#include "esp_hosted.h"
-#include "esp_hosted_event.h"
-#include "esp_log.h"
-#include "esp_netif.h"
+#include "bluetooth.h"
 #include "esp_wifi.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/event_groups.h"
-#include "lwip/inet.h"
+#include "esp_netif.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
+#include <atomic>
+#include <cstring>
 
 namespace {
-
-constexpr EventBits_t WIFI_CONNECTED_BIT = BIT0;
-constexpr EventBits_t WIFI_FAIL_BIT = BIT1;
-constexpr int WIFI_MAXIMUM_RETRY = 5;
-
-static const char *TAG = "wifi-station";
-static EventGroupHandle_t wifi_event_group = nullptr;
-static esp_netif_t *wifi_netif = nullptr;
-static esp_event_handler_instance_t wifi_event_instance = nullptr;
-static esp_event_handler_instance_t ip_event_instance = nullptr;
-static esp_event_handler_instance_t hosted_event_instance = nullptr;
-static int retry_count = 0;
-static bool initialized = false;
-static bool wifi_started = false;
-static wifi_config_t wifi_config = {};
-
-static void wifi_status_log_task(void *arg)
-{
-    (void)arg;
-
-    for (;;) {
-        if (!wifi_started) {
-            ESP_LOGI(TAG, "WiFi status: waiting for ESP-Hosted transport");
-        } else if (wifi_station_is_connected()) {
-            ESP_LOGI(TAG, "WiFi status: connected to SSID %s",
-                     WIFI_STA_SSID);
-        } else {
-            ESP_LOGI(TAG, "WiFi status: connecting to SSID %s (retry %d/%d)",
-                     WIFI_STA_SSID, retry_count, WIFI_MAXIMUM_RETRY);
+static uint32_t radio_ms(){return esp_timer_get_time()/1000;}
+RadioState wifi;
+struct Request {
+    bool ble;
+    radio_op_t op;
+    radio_device_t device;
+    char password[64];
+};
+QueueHandle_t commands;
+bool initialized, started;
+std::atomic<uint32_t> deadline{0};
+static void wipe(void *data, size_t n) {
+    volatile unsigned char *p=(volatile unsigned char *)data;
+    while(n--) *p++=0;
+}
+void wifi_event(void *, esp_event_base_t base, int32_t id, void *arg) {
+    if(base==IP_EVENT && id==IP_EVENT_STA_GOT_IP) {
+        auto *e=(ip_event_got_ip_t *)arg;
+        deadline=0;
+        wifi.edit([&](auto &s){
+            if(!s.enabled || !s.peer[0]) return;
+            snprintf(s.ip,sizeof s.ip,IPSTR,IP2STR(&e->ip_info.ip));
+            s.connected=true;
+            s.busy=false;
+            s.status=I18N_RAD_ONLINE;
+        });
+        ESP_LOGI("wireless","Wi-Fi obtained IP");
+    } else if(base==WIFI_EVENT && id==WIFI_EVENT_STA_DISCONNECTED) {
+        auto *e=(wifi_event_sta_disconnected_t *)arg;
+        deadline=0;
+        wifi.edit([](auto &s){
+            if(!s.enabled || !s.peer[0]) return;
+            s.status=s.connected ? I18N_RAD_READY : I18N_RAD_AUTH;
+            s.ip[0]=s.peer[0]=0;
+            s.connected=s.busy=false;
+        });
+        ESP_LOGW("wireless","Wi-Fi disconnected reason=%u",e->reason);
+    }
+}
+esp_err_t init_wifi() {
+    if(initialized) return ESP_OK;
+    static esp_netif_t *netif;
+    if(!netif) {
+        esp_err_t rc=esp_netif_init();
+        if(rc!=ESP_OK && rc!=ESP_ERR_INVALID_STATE) return rc;
+        rc=esp_event_loop_create_default();
+        if(rc!=ESP_OK && rc!=ESP_ERR_INVALID_STATE) return rc;
+        netif=esp_netif_create_default_wifi_sta();
+        if(!netif) return ESP_ERR_NO_MEM;
+    }
+    wifi_init_config_t cfg=WIFI_INIT_CONFIG_DEFAULT();
+    cfg.nvs_enable=0;
+    esp_err_t rc=esp_wifi_init(&cfg);
+    if(rc!=ESP_OK) return rc;
+    rc=esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    if(rc==ESP_OK) rc=esp_wifi_set_mode(WIFI_MODE_STA);
+    if(rc==ESP_OK) rc=esp_event_handler_register(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,wifi_event,nullptr);
+    if(rc==ESP_OK) rc=esp_event_handler_register(IP_EVENT,IP_EVENT_STA_GOT_IP,wifi_event,nullptr);
+    if(rc!=ESP_OK) {
+        esp_event_handler_unregister(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,wifi_event);
+        esp_wifi_deinit();
+        return rc;
+    }
+    initialized=true;
+    return ESP_OK;
+}
+esp_err_t scan_wifi() {
+    wifi.edit([](auto &s){s.status=I18N_RAD_SEARCH;s.busy=true;s.count=0;});
+    esp_err_t rc=esp_wifi_scan_start(nullptr,true);
+    if(rc!=ESP_OK) return rc;
+    uint16_t n=RADIO_MAX;
+    auto *records=(wifi_ap_record_t*)heap_caps_calloc(n,sizeof(wifi_ap_record_t),MALLOC_CAP_SPIRAM);
+    if(!records){esp_wifi_clear_ap_list();return ESP_ERR_NO_MEM;}
+    rc=esp_wifi_scan_get_ap_records(&n,records);
+    if(rc==ESP_OK) wifi.edit([&](auto &s){
+        for(int i=0;i<n;i++) {
+            auto &ap=records[i];
+            const char *name=(const char *)ap.ssid;
+            if(!*name) continue;
+            bool duplicate=false;
+            for(int j=0;j<s.count;j++) if(!strcmp(name,s.list[j].name)) duplicate=true;
+            if(duplicate) continue;
+            auto &item=s.list[s.count++];
+            strlcpy(item.name,name,sizeof item.name);
+            item.rssi=ap.rssi;
+            item.secure=ap.authmode!=WIFI_AUTH_OPEN;
+            item.unsupported=item.secure && ap.authmode!=WIFI_AUTH_WPA_PSK &&
+                ap.authmode!=WIFI_AUTH_WPA2_PSK && ap.authmode!=WIFI_AUTH_WPA_WPA2_PSK &&
+                ap.authmode!=WIFI_AUTH_WPA3_PSK && ap.authmode!=WIFI_AUTH_WPA2_WPA3_PSK;
         }
-
-        vTaskDelay(pdMS_TO_TICKS(WIFI_STATUS_LOG_INTERVAL_MS));
-    }
+        s.busy=false;
+        s.status=s.connected?I18N_RAD_ONLINE:(s.count?I18N_RAD_READY:I18N_RAD_EMPTY);
+        ESP_LOGI("wireless","Wi-Fi scan: %d networks",s.count);
+    });
+    free(records);
+    return rc;
 }
-
-static void start_wifi_driver(void)
-{
-    if (wifi_started) {
-        return;
-    }
-
-    wifi_init_config_t init_config = WIFI_INIT_CONFIG_DEFAULT();
-    esp_err_t err = esp_wifi_init(&init_config);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "esp_wifi_init failed: %s", esp_err_to_name(err));
-        return;
-    }
-
-    err = esp_wifi_set_mode(WIFI_MODE_STA);
-    if (err == ESP_OK) {
-        err = esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
-    }
-    if (err == ESP_OK) {
-        err = esp_wifi_set_ps(WIFI_PS_NONE);
-    }
-    if (err == ESP_OK) {
-        err = esp_wifi_start();
-    }
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "WiFi driver start failed: %s", esp_err_to_name(err));
-        return;
-    }
-
-    wifi_started = true;
-    ESP_LOGI(TAG, "WiFi STA started, connecting to SSID: %s", WIFI_STA_SSID);
-}
-
-static void wifi_event_handler(void *arg, esp_event_base_t event_base,
-                               int32_t event_id, void *event_data)
-{
-    (void)arg;
-
-    if (event_base == ESP_HOSTED_EVENT &&
-        event_id == ESP_HOSTED_EVENT_TRANSPORT_UP) {
-        ESP_LOGI(TAG, "ESP-Hosted transport is ready, starting WiFi");
-        start_wifi_driver();
-        return;
-    }
-
-    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
-        retry_count = 0;
-        esp_wifi_connect();
-        return;
-    }
-
-    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
-        if (retry_count < WIFI_MAXIMUM_RETRY) {
-            ++retry_count;
-            esp_wifi_connect();
-            ESP_LOGW(TAG, "WiFi disconnected, retry %d/%d",
-                     retry_count, WIFI_MAXIMUM_RETRY);
-        } else {
-            xEventGroupSetBits(wifi_event_group, WIFI_FAIL_BIT);
-            ESP_LOGE(TAG, "WiFi connection failed after %d retries",
-                     WIFI_MAXIMUM_RETRY);
+esp_err_t run_wifi(const Request &r) {
+    if(r.op==RADIO_DISABLE || r.op==RADIO_DROP) {
+        deadline=0;
+        if(started) {
+            esp_wifi_disconnect();
+            wifi_config_t blank{};
+            esp_wifi_set_config(WIFI_IF_STA,&blank);
+            if(r.op==RADIO_DISABLE) {
+                esp_err_t rc=esp_wifi_stop();
+                if(rc!=ESP_OK) return rc;
+                started=false;
+            }
         }
-        return;
+        wifi.edit([](auto &s){
+            s.connected=s.busy=false;
+            s.ip[0]=s.peer[0]=0;
+            s.enabled=started;
+            s.status=started?I18N_RAD_READY:I18N_RAD_OFF;
+            if(!started) s.count=0;
+        });
+        return ESP_OK;
     }
-
-    if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
-        const auto *event = static_cast<const ip_event_got_ip_t *>(event_data);
-        retry_count = 0;
-        xEventGroupClearBits(wifi_event_group, WIFI_FAIL_BIT);
-        xEventGroupSetBits(wifi_event_group, WIFI_CONNECTED_BIT);
-        ESP_LOGI(TAG, "WiFi connected, IP: " IPSTR, IP2STR(&event->ip_info.ip));
+    esp_err_t rc=init_wifi();
+    if(rc!=ESP_OK) return rc;
+    if(!started) {
+        rc=esp_wifi_start();
+        if(rc!=ESP_OK) return rc;
+        started=true;
+        wifi.edit([](auto &s){s.enabled=true;});
+    }
+    if(r.op!=RADIO_JOIN) return scan_wifi();
+    wifi_config_t cfg{};
+    memcpy(cfg.sta.ssid,r.device.name,strnlen(r.device.name,32));
+    strlcpy((char *)cfg.sta.password,r.password,sizeof cfg.sta.password);
+    cfg.sta.threshold.authmode=r.device.secure?WIFI_AUTH_WPA_PSK:WIFI_AUTH_OPEN;
+    cfg.sta.sae_pwe_h2e=WPA3_SAE_PWE_BOTH;
+    wifi.edit([&](auto &s){
+        s.connected=false;s.busy=true;s.status=I18N_RAD_WAIT;
+        s.ip[0]=0;
+        strlcpy(s.peer,r.device.name,sizeof s.peer);
+    });
+    rc=esp_wifi_set_config(WIFI_IF_STA,&cfg);
+    wipe(&cfg,sizeof cfg);
+    if(rc==ESP_OK) {
+        deadline=radio_ms()+20000;
+        rc=esp_wifi_connect();
+    }
+    return rc;
+}
+void worker(void *) {
+    Request *packet=nullptr;
+    for(;;) {
+        if(xQueueReceive(commands,&packet,pdMS_TO_TICKS(deadline.load()?250:1000))) {
+            auto &req=*packet;
+            ESP_LOGI("wireless","%s op=%d internal=%u",req.ble?"BLE":"Wi-Fi",req.op,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+            if(req.ble) ble_command(req.op,req.device);
+            else {
+                esp_err_t rc=run_wifi(req);
+                if(rc!=ESP_OK) {
+                    deadline=0;
+                    ESP_LOGE("wireless","Wi-Fi: %s",esp_err_to_name(rc));
+                    wifi.edit([](auto &s){s.busy=false;s.status=I18N_RAD_ERROR;});
+                }
+            }
+            wipe(packet,sizeof *packet);
+            free(packet);
+            ESP_LOGI("wireless","complete internal=%u largest=%u stack=%u",
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                     (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+        }
+        auto end=deadline.load();
+        if(end && (int32_t)(radio_ms()-end)>0 && deadline.compare_exchange_strong(end,0)){
+            esp_wifi_disconnect();
+            wifi.edit([](auto &s){s.busy=false;s.status=I18N_RAD_AUTH;s.peer[0]=0;});
+        }
     }
 }
-
-} // namespace
-
-bool wifi_station_init(void)
-{
-    if (initialized) {
-        return true;
-    }
-
-    wifi_event_group = xEventGroupCreate();
-    if (wifi_event_group == nullptr) {
-        ESP_LOGE(TAG, "Failed to create WiFi event group");
-        return false;
-    }
-
-    esp_err_t err = esp_netif_init();
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "esp_netif_init failed: %s", esp_err_to_name(err));
-        return false;
-    }
-
-    err = esp_event_loop_create_default();
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "event loop init failed: %s", esp_err_to_name(err));
-        return false;
-    }
-
-    wifi_netif = esp_netif_create_default_wifi_sta();
-    if (wifi_netif == nullptr) {
-        ESP_LOGE(TAG, "Failed to create default WiFi STA netif");
-        return false;
-    }
-
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, nullptr,
-        &wifi_event_instance));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, nullptr,
-        &ip_event_instance));
-
-    strncpy(reinterpret_cast<char *>(wifi_config.sta.ssid), WIFI_STA_SSID,
-            sizeof(wifi_config.sta.ssid) - 1);
-    strncpy(reinterpret_cast<char *>(wifi_config.sta.password), WIFI_STA_PASSWORD,
-            sizeof(wifi_config.sta.password) - 1);
-    wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
-    wifi_config.sta.pmf_cfg.capable = true;
-    wifi_config.sta.pmf_cfg.required = false;
-
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        ESP_HOSTED_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, nullptr,
-        &hosted_event_instance));
-
-    if (xTaskCreate(wifi_status_log_task, "wifi_status_log", 3072, nullptr,
-                    1, nullptr) != pdPASS) {
-        ESP_LOGE(TAG, "Failed to create WiFi status log task");
-        return false;
-    }
-
-    initialized = true;
-
-    ESP_LOGI(TAG, "Connecting to ESP-Hosted slave over SDIO...");
-    err = esp_hosted_connect_to_slave();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "ESP-Hosted slave connection failed: %s",
-                 esp_err_to_name(err));
-        ESP_LOGE(TAG, "WiFi STA will not start until the P4-C6 SDIO link is ready");
-        return false;
-    }
-
-    ESP_LOGI(TAG, "ESP-Hosted slave connection established");
-    // If the transport became ready before the event handler was registered,
-    // the event may already have been consumed. Start the remote WiFi driver
-    // explicitly as a safe fallback.
-    if (!wifi_started) {
-        start_wifi_driver();
-    }
-    return true;
 }
-
-bool wifi_station_is_connected(void)
-{
-    if (wifi_event_group == nullptr) {
-        return false;
-    }
-    return (xEventGroupGetBits(wifi_event_group) & WIFI_CONNECTED_BIT) != 0;
+void radio_read(bool ble,radio_state_t *out) {
+    if(ble) ble_snapshot(out);
+    else wifi.read(out);
 }
-
-#else
-
-bool wifi_station_init(void)
-{
+bool radio_submit(bool ble,radio_op_t op,const radio_device_t *device,const char *password) {
+    if(!commands) {
+        ESP_LOGI("wireless","task start internal=%u largest=%u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        commands=xQueueCreate(3,sizeof(Request *));
+        if(!commands) return false;
+        if(xTaskCreate(worker,"wireless",6144,nullptr,3,nullptr)!=pdPASS){
+            vQueueDelete(commands);commands=nullptr;return false;
+        }
+    }
+    // Only a pointer passes through the queue, so old queue slots retain no passwords.
+    auto *packet=(Request *)calloc(1,sizeof(Request));
+    if(!packet) return false;
+    packet->ble=ble;
+    packet->op=op;
+    if(device) packet->device=*device;
+    if(password) strlcpy(packet->password,password,sizeof packet->password);
+    if(xQueueSend(commands,&packet,0)==pdTRUE) return true;
+    wipe(packet,sizeof *packet);
+    free(packet);
     return false;
 }
-
-bool wifi_station_is_connected(void)
-{
-    return false;
-}
-
-#endif // WIRELESS_WIFI_ENABLED

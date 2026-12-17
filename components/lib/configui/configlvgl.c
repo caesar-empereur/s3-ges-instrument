@@ -3,6 +3,7 @@
 #include "core/lv_obj_scroll_private.h"
 #include "config-save.h"
 #include "sd-browser-ui.h"
+#include "radio-ui.h"
 #include "../font/app-font.h"
 #include "../gyro/qmi-diag.h"
 #include "../gyro/attitude-zero.h"
@@ -21,7 +22,7 @@
 
 #include "../lvgl/lvgl-display-init.h"
 
-#define CONFIG_MENU_COUNT 15
+#define CONFIG_MENU_COUNT 17
 #define CONFIG_CATEGORY_COUNT 4
 /* Center the selected row, with one well-spaced neighbour above and below. */
 #define CONFIG_MENU_GAP (CONFIG_SCREEN_H / 3)
@@ -71,6 +72,9 @@ static lv_obj_t * screen_setting_screen;
 static lv_obj_t * attitude_zero_screen;
 static lv_obj_t * fps_display_screen;
 static lv_obj_t * battery_display_screen;
+static lv_obj_t * wifi_screen, * ble_screen;
+static void wifi_screen_init(void);
+static void ble_screen_init(void);
 static lv_obj_t * rotation_screen;
 static lv_obj_t * rotation_list;
 static lv_obj_t * brightness_screen;
@@ -145,7 +149,9 @@ typedef enum {
     CONFIG_ACTIVE_GYRO_RECORD,
     CONFIG_ACTIVE_BATTERY_DISPLAY,
     CONFIG_ACTIVE_BRIGHTNESS,
-    CONFIG_ACTIVE_ROTATION
+    CONFIG_ACTIVE_ROTATION,
+    CONFIG_ACTIVE_WIFI,
+    CONFIG_ACTIVE_BLE
 } config_active_screen_t;
 
 static config_active_screen_t active_config_screen = CONFIG_ACTIVE_MAIN;
@@ -191,23 +197,25 @@ static config_menu_item_t menu_items[CONFIG_MENU_COUNT] = {
     {I18N_MENU_BATTERY_DISPLAY, LV_SYMBOL_BATTERY_FULL, 0x16A34A, 0x4ADE80, &battery_display_screen, battery_display_screen_init},
     {I18N_MENU_BRIGHTNESS, LV_SYMBOL_TINT, 0xE99C19, 0xFFE187, &brightness_screen, brightness_screen_init},
     {I18N_MENU_ROTATION, LV_SYMBOL_REFRESH, 0x0284C7, 0x67E8F9, &rotation_screen, rotation_screen_init},
+    {I18N_MENU_WIFI, LV_SYMBOL_WIFI, 0x0E7490, 0x67E8F9, &wifi_screen, wifi_screen_init},
+    {I18N_MENU_BLE, LV_SYMBOL_BLUETOOTH, 0x2563EB, 0x93C5FD, &ble_screen, ble_screen_init},
 };
 
 typedef struct {
     config_menu_item_t menu;
     uint8_t count;
     /* Values are leaf IDs: CONFIG_ACTIVE_UNIT + item index. */
-    config_active_screen_t items[6];
+    config_active_screen_t items[8];
 } config_category_t;
 
 static const config_category_t categories[CONFIG_CATEGORY_COUNT] = {
     {{I18N_MENU_SYSTEM, LV_SYMBOL_SETTINGS, 0x219653, 0, NULL, NULL},
 #if APP_BATTERY_ENABLED
-     6,
+     8,
 #else
-     5,
+     7,
 #endif
-     {CONFIG_ACTIVE_LANGUAGE, CONFIG_ACTIVE_SOUND, CONFIG_ACTIVE_BRIGHTNESS, CONFIG_ACTIVE_ROTATION, CONFIG_ACTIVE_FPS_DISPLAY,
+     {CONFIG_ACTIVE_LANGUAGE, CONFIG_ACTIVE_SOUND, CONFIG_ACTIVE_BRIGHTNESS, CONFIG_ACTIVE_ROTATION, CONFIG_ACTIVE_WIFI, CONFIG_ACTIVE_BLE, CONFIG_ACTIVE_FPS_DISPLAY,
       CONFIG_ACTIVE_BATTERY_DISPLAY}},
     {{I18N_MENU_INSTRUMENTS, LV_SYMBOL_GPS, 0x2563EB, 0, NULL, NULL}, 4,
      {CONFIG_ACTIVE_UNIT, CONFIG_ACTIVE_SPEED_RANGE, CONFIG_ACTIVE_PRESSURE, CONFIG_ACTIVE_ALARM}},
@@ -490,6 +498,8 @@ static void run_child_return_action(bool wait_release)
     if(wait_release) {
         lv_indev_wait_release(lv_indev_active());
     }
+    return_swipe_active = false;
+    if((active_config_screen == CONFIG_ACTIVE_WIFI || active_config_screen == CONFIG_ACTIVE_BLE) && radio_ui_back()) return;
     set_active_config_screen(CONFIG_ACTIVE_MAIN);
     lv_screen_load_anim(config_main_screen, LV_SCR_LOAD_ANIM_MOVE_RIGHT, 160, 0, false);
     scroll_menu_to(selected_menu, LV_ANIM_OFF);
@@ -605,6 +615,24 @@ static void enable_screen_right_return(lv_obj_t * screen)
 {
     enable_child_gesture_bubble(screen);
     lv_obj_add_event_cb(screen, left_right_return_event, LV_EVENT_ALL, NULL);
+}
+
+static lv_obj_t *create_radio_screen(bool ble)
+{
+    lv_obj_t *screen=radio_ui_create(ble);
+    lv_obj_add_event_cb(screen,left_right_return_event,LV_EVENT_ALL,NULL);
+    return screen;
+}
+
+static void wifi_screen_init(void) { wifi_screen=create_radio_screen(false); }
+static void ble_screen_init(void) { ble_screen=create_radio_screen(true); }
+
+void configlvgl_radio_content_ready(lv_obj_t *screen)
+{
+    // Recreate the top swipe area after changing the list or keyboard.
+    // Bubble horizontal swipes without putting an overlay over the keys.
+    add_top_return_hotspot(screen);
+    enable_child_gesture_bubble(screen);
 }
 
 static void main_scroll_event(lv_event_t * e)

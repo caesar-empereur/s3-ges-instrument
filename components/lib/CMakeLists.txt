@@ -16,6 +16,7 @@ idf_component_register(
     "configui/configlvgl.c"
     "configui/config-save.c"
     "configui/sd-browser-ui.c"
+    "configui/radio-ui.c"
 
 
     "gesture/compass-lvgl.c"

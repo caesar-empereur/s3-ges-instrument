@@ -160,7 +160,9 @@ static esp_err_t set_panel_orientation(uint8_t turns){
 }
 // The attitude canvas is already RGB565. Stream it on CPU0 while CPU1
 // paints the next canvas. LVGL and the worker never own the panel together.
-static constexpr int rows=48;
+// Reserve internal DMA memory for concurrent Wi-Fi and BLE. Keep both DMA paths double-buffered.
+static constexpr int rows=12;
+static constexpr int menu_bytes=288*24*2;
 static uint16_t *dma[2];
 static SemaphoreHandle_t idle;
 static QueueHandle_t frames;
@@ -892,7 +894,7 @@ void lvgl_display_init(){
     lv_display_set_flush_cb(lv_display, my_disp_flush);
     constexpr int bytes=480*rows*2;
     bsp_display_config_t cfg={};
-    cfg.max_transfer_sz=bytes;
+    cfg.max_transfer_sz=menu_bytes;
     esp_lcd_panel_io_handle_t io;
     ESP_ERROR_CHECK(bsp_display_new(&cfg,&panel,&io));
     screen_turns=config_save_get(CONFIG_SAVE_ROTATION);
@@ -908,8 +910,7 @@ void lvgl_display_init(){
     ESP_ERROR_CHECK(esp_lcd_panel_io_register_event_callbacks(io,&cb,nullptr));
     // Separate storage is essential even when my_disp_flush discards the
     // result: LVGL writes into its draw buffers before calling the flush hook.
-    // At 288 pixels wide this fits 80 rows per DMA block, six per scroll.
-    constexpr int menu_bytes=bytes;
+    // At 288 pixels wide this fits 24 rows per DMA block.
     constexpr auto caps=MALLOC_CAP_INTERNAL|MALLOC_CAP_DMA;
     auto *buffer=heap_caps_malloc(menu_bytes,caps);
     auto *second=heap_caps_malloc(menu_bytes,caps);
