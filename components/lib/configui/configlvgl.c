@@ -64,6 +64,12 @@ typedef struct {
 } config_menu_item_t;
 
 static lv_obj_t * config_main_screen;
+
+bool configlvgl_list_visible(void)
+{
+    return config_main_screen && lv_screen_active() == config_main_screen;
+}
+
 static lv_obj_t * unit_screen;
 static lv_obj_t * speed_range_screen;
 static lv_obj_t * language_screen;
@@ -109,6 +115,7 @@ static lv_obj_t * menu_buttons[CONFIG_MENU_COUNT];
 static lv_obj_t * menu_icon_circles[CONFIG_MENU_COUNT];
 static lv_obj_t * menu_icon_labels[CONFIG_MENU_COUNT];
 static lv_obj_t * menu_text_labels[CONFIG_MENU_COUNT];
+static bool menu_short_title[CONFIG_MENU_COUNT];
 static lv_obj_t * pressure_input;
 static lv_obj_t * sound_volume_slider;
 static lv_obj_t * unit_speed_list;
@@ -281,6 +288,27 @@ static lv_color_t menu_mix_color(uint32_t fg, lv_color_t bg, uint8_t opa)
     return lv_color_mix(lv_color_hex(fg), bg, opa);
 }
 
+static void update_menu_colors(int index)
+{
+    lv_obj_t *btn=menu_buttons[index];
+    lv_obj_t *icon_circle=menu_icon_circles[index];
+    bool active=(index==selected_menu);
+    lv_color_t btn_bg = menu_mix_color(
+        active ? CONFIG_MENU_ACTIVE_BG_COLOR : CONFIG_MENU_INACTIVE_BG_COLOR,
+        lv_color_hex(CONFIG_MAIN_BG_COLOR),
+        active ? CONFIG_MENU_ACTIVE_BG_OPA : CONFIG_MENU_INACTIVE_BG_OPA);
+    lv_obj_set_style_bg_color(btn, btn_bg, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(btn, active ? 2 : 1, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_color(btn,
+                                  menu_mix_color(CONFIG_MENU_ACTIVE_BG_COLOR, btn_bg, active ? 190 : 95),
+                                  LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_color_t icon_bg = menu_mix_color(visible_menu_item(index)->icon_color, btn_bg, active ? 78 : 46);
+    lv_obj_set_style_bg_color(icon_circle, icon_bg, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_color(icon_circle,
+                                  menu_mix_color(visible_menu_item(index)->icon_color, icon_bg, active ? 150 : 90),
+                                  LV_PART_MAIN | LV_STATE_DEFAULT);
+}
+
 static void apply_menu_style(int index)
 {
     lv_obj_t * btn = menu_buttons[index];
@@ -294,17 +322,9 @@ static void apply_menu_style(int index)
     lv_obj_set_style_radius(btn, active ? 34 : 26, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_pad_all(btn, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
     /* 原来是半透明底色 + 半透明边框叠在黑底上，这里换成等效的不透明颜色。 */
-    lv_color_t btn_bg = menu_mix_color(
-        active ? CONFIG_MENU_ACTIVE_BG_COLOR : CONFIG_MENU_INACTIVE_BG_COLOR,
-        lv_color_hex(CONFIG_MAIN_BG_COLOR),
-        active ? CONFIG_MENU_ACTIVE_BG_OPA : CONFIG_MENU_INACTIVE_BG_OPA);
-    lv_obj_set_style_bg_color(btn, btn_bg, LV_PART_MAIN | LV_STATE_DEFAULT);
+    update_menu_colors(index);
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_grad_dir(btn, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_border_width(btn, active ? 2 : 1, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_border_color(btn,
-                                  menu_mix_color(CONFIG_MENU_ACTIVE_BG_COLOR, btn_bg, active ? 190 : 95),
-                                  LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_border_opa(btn, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
     // Selection is indicated by size and color without a blurred shadow.
     lv_obj_set_style_shadow_width(btn, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -314,13 +334,8 @@ static void apply_menu_style(int index)
     lv_obj_align(icon_circle, LV_ALIGN_LEFT_MID, active ? 10 : 8, 0);
     lv_obj_set_style_radius(icon_circle, LV_RADIUS_CIRCLE, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_pad_all(icon_circle, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_color_t icon_bg = menu_mix_color(visible_menu_item(index)->icon_color, btn_bg, active ? 78 : 46);
-    lv_obj_set_style_bg_color(icon_circle, icon_bg, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_opa(icon_circle, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_border_width(icon_circle, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_border_color(icon_circle,
-                                  menu_mix_color(visible_menu_item(index)->icon_color, icon_bg, active ? 150 : 90),
-                                  LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_border_opa(icon_circle, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
 
     lv_obj_t * icon = menu_icon_labels[index];
@@ -334,7 +349,7 @@ static void apply_menu_style(int index)
     lv_obj_set_style_text_color(label, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_text_opa(label, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
     int label_x = active ? 82 : 60;
-    lv_obj_set_width(label, width - label_x - 10);
+    lv_obj_set_width(label, menu_short_title[index] ? LV_SIZE_CONTENT : width - label_x - 10);
     lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_align(label, LV_ALIGN_LEFT_MID, label_x, 0);
@@ -392,8 +407,10 @@ static void set_menu_selection(int index, bool force)
         return;
     }
     /* 滚动中选中项变化时只重设前后两个按钮的样式，其余按钮样式没变，不必全部重算布局。 */
-    apply_menu_style(previous);
-    apply_menu_style(index);
+    // Geometry follows the finger below. Do not briefly force both rows
+    // to their endpoint sizes or restart the label animations here.
+    update_menu_colors(previous);
+    update_menu_colors(index);
 }
 
 // Size and label position follow distance to the centre. A change of
@@ -415,10 +432,10 @@ static void update_menu_selection(void)
         lv_obj_set_style_radius(btn, 26 + 8 * t / CONFIG_MENU_GAP, 0);
         int icon = 42 + 16 * t / CONFIG_MENU_GAP;
         lv_obj_set_size(menu_icon_circles[i], icon, icon);
-        lv_obj_align(menu_icon_circles[i], LV_ALIGN_LEFT_MID, 8 + 2 * t / CONFIG_MENU_GAP, 0);
+        lv_obj_set_x(menu_icon_circles[i], 8 + 2 * t / CONFIG_MENU_GAP);
         int x = 60 + 22 * t / CONFIG_MENU_GAP;
-        lv_obj_set_width(menu_text_labels[i], w - x - 10);
-        lv_obj_align(menu_text_labels[i], LV_ALIGN_LEFT_MID, x, 0);
+        if(!menu_short_title[i]) lv_obj_set_width(menu_text_labels[i], w - x - 10);
+        lv_obj_set_x(menu_text_labels[i], x);
     }
 }
 
@@ -1779,7 +1796,13 @@ static void show_menu_level(int category)
         lv_obj_remove_flag(menu_buttons[i], LV_OBJ_FLAG_HIDDEN);
         const config_menu_item_t * item = visible_menu_item(i);
         lv_label_set_text(menu_icon_labels[i], item->icon);
-        lv_label_set_text(menu_text_labels[i], i18n_get(item->title_id));
+        const char *title=i18n_get(item->title_id);
+        // Most labels fit even the smallest card. Their glyph layout is
+        // independent of card size. Retain circular scrolling for long titles.
+        lv_point_t text_size;
+        lv_text_get_size(&text_size,title,config_font(),0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+        menu_short_title[i]=text_size.x<=CONFIG_MENU_INACTIVE_W-70;
+        lv_label_set_text(menu_text_labels[i], title);
         apply_menu_style(i);
     }
     lv_obj_set_y(menu_spacer, CONFIG_MENU_CENTER_Y + (visible_menu_count() - 1) * CONFIG_MENU_GAP

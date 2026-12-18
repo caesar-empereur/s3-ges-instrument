@@ -8,6 +8,7 @@ extern "C" {
 #include "lvgl.h"
 
 void configlvgl_ui_init(void);
+bool configlvgl_list_visible(void);
 void configlvgl_show_main(void);
 void configlvgl_show_main_immediate(void);
 void configlvgl_button_next(void);

@@ -4,6 +4,7 @@
 #include "screen-rotation.h"
 #include <Arduino.h>
 #include <math.h>
+#include <algorithm>
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -165,6 +166,12 @@ static esp_err_t set_panel_orientation(uint8_t turns){
 static constexpr int rows=12;
 static constexpr int menu_bytes=288*24*2;
 static uint16_t *dma[2];
+// Render the scrolling list in larger bands to avoid 20 object-tree walks
+// per frame. Keep the physical DMA strip size and touch polling unchanged.
+static constexpr int list_bytes=288*480*2;
+static uint16_t *list_buffers;
+static void *normal_buffers[2];
+static bool list_mode;
 static SemaphoreHandle_t idle;
 static QueueHandle_t frames;
 static bool direct;
@@ -182,15 +189,16 @@ static bool on_sent(esp_lcd_panel_io_handle_t,esp_lcd_panel_io_event_data_t*,voi
 // every bitmap submission on the core that initialized the SPI bus.
 // CPU0 still stages the next strip while the previous DMA is running.
 struct PanelStrip {
-    int left, top, right;
+    int left, top, right, bottom;
     const uint16_t *pixels;
+    bool final=false;
 };
 static QueueHandle_t strips;
 static void panel_submit(void *) {
     PanelStrip strip;
     while(xQueueReceive(strips,&strip,portMAX_DELAY)==pdTRUE){
         ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(panel,strip.left,strip.top,
-                                                  strip.right,strip.top+rows,strip.pixels));
+                                                  strip.right,strip.bottom,strip.pixels));
     }
 }
 
@@ -228,7 +236,7 @@ static void stream_frame(const uint16_t *frame){
         // Only one outstanding strip. The consumer copies the descriptor,
         // and the DMA buffer stays owned until on_sent, even on the last row.
         if(strips){
-            PanelStrip strip{left,y,right,dst};
+            PanelStrip strip{left,y,right,y+rows,dst};
             xQueueSend(strips,&strip,portMAX_DELAY);
         }else{
             ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(panel,left,y,right,y+rows,dst));
@@ -240,18 +248,55 @@ static void stream_frame(const uint16_t *frame){
     full_present=!tiles;
     if(n) fps_monitor_frame_presented(esp_timer_get_time()-start);
 }
+static void stream_list(const PanelStrip &area){
+    static int64_t start;
+    if(!start) start=esp_timer_get_time();
+    const int width=area.right-area.left;
+    const int lines=(menu_bytes/(2*width)) & ~1;
+    const auto *src=reinterpret_cast<const uint32_t*>(area.pixels);
+    int n=0;
+    for(int y=area.top;y<area.bottom;y+=lines){
+        int h=std::min(lines,area.bottom-y);
+        auto *out=static_cast<uint32_t*>(normal_buffers[n&1]);
+        // align_area ensures even widths, so every row is word aligned.
+        #pragma GCC unroll 8
+        for(int i=0;i<width*h/2;i++){
+            uint32_t x=*src++;
+            out[i]=((x&0xff00ff00u)>>8)|((x&0x00ff00ffu)<<8);
+        }
+        if(n++) xSemaphoreTake(sent,portMAX_DELAY);
+        PanelStrip strip{area.left,y,area.right,y+h,reinterpret_cast<uint16_t*>(out)};
+        xQueueSend(strips,&strip,portMAX_DELAY);
+    }
+    xSemaphoreTake(sent,portMAX_DELAY);
+    if(area.final){
+        fps_monitor_frame_presented(esp_timer_get_time()-start);
+        start=0;
+    }
+}
+
 static void panel_worker(void*){
-    const uint16_t *frame;
-    while(xQueueReceive(frames,&frame,portMAX_DELAY)){
-        stream_frame(frame);
+    PanelStrip job;
+    while(xQueueReceive(frames,&job,portMAX_DELAY)){
+        if(job.right) stream_list(job);
+        else stream_frame(job.pixels);
         xSemaphoreGive(idle);
     }
 }
+static void queue_panel(PanelStrip job){
+    xSemaphoreTake(idle,portMAX_DELAY);
+    xQueueSend(frames,&job,portMAX_DELAY);
+}
+static void drain_panel(){
+    xSemaphoreTake(idle,portMAX_DELAY);
+    xSemaphoreGive(idle);
+}
 extern "C" bool lvgl_set_screen_rotation(uint8_t turns){
     // Called from the settings UI after touch release or a physical key.
-    // All menu transfers are drained by the last-block flush.
+    // Finish any outstanding menu transfer before changing panel orientation.
     if(turns>3 || direct) return false;
     if(turns==screen_turns) return true;
+    if(list_mode) drain_panel();
     if(set_panel_orientation(turns)!=ESP_OK) return false;
     if(!config_save_set(CONFIG_SAVE_ROTATION,turns)){
         ESP_ERROR_CHECK(set_panel_orientation(screen_turns));
@@ -265,10 +310,7 @@ extern "C" bool lvgl_set_screen_rotation(uint8_t turns){
 }
 void lvgl_set_external_present(bool active){
     if(direct==active) return;
-    if(direct && idle){
-        xSemaphoreTake(idle,portMAX_DELAY);
-        xSemaphoreGive(idle);
-    }
+    if((direct || list_mode) && frames) drain_panel();
     if(active) full_present=true;
     direct=active;
     battery_ui_set_direct_present(active);
@@ -288,8 +330,7 @@ bool lvgl_present_external_frame(const uint16_t* frame,uint32_t w,uint32_t h,uin
         stream_frame(frame);
         return true;
     }
-    xSemaphoreTake(idle,portMAX_DELAY);
-    xQueueSend(frames,&frame,portMAX_DELAY);
+    queue_panel({0,0,0,0,frame});
     return true;
 }
 // CO5300 requires even origins and even transfer dimensions.
@@ -305,6 +346,7 @@ static void wait_panel(lv_display_t *disp){
     // LVGL 9.4 partial double buffering waits after drawing the next strip.
     // Endian-convert that strip while the previous one is still on the bus.
     // The manual final wait and single-buffer fallback have no next strip.
+    if(list_mode){drain_panel();return;}
     if(!last_block && lv_display_is_double_buffered(disp)){
         auto *next=lv_display_get_buf_active(disp);
         prepared_pixels=next->data;
@@ -322,6 +364,13 @@ static void wait_panel(lv_display_t *disp){
 }
 static void my_disp_flush(lv_display_t *disp,const lv_area_t *a,uint8_t *pixels){
     if(direct){lv_display_flush_ready(disp);return;}
+    if(list_mode){
+        // LVGL alternates buffers. Wait only when it has finished drawing
+        // the next one, never at the end of the current list frame.
+        queue_panel({a->x1,a->y1,a->x2+1,a->y2+1,reinterpret_cast<uint16_t*>(pixels),
+                     lv_display_flush_is_last(disp)});
+        return;
+    }
     block_start=esp_timer_get_time();
     if(!frame_start) frame_start=block_start;
     last_block=lv_display_flush_is_last(disp);
@@ -982,7 +1031,7 @@ void lvgl_display_init(){
     if(idle && dma[0]){
         xSemaphoreGive(idle);
         strips=xQueueCreate(1,sizeof(PanelStrip));
-        frames=xQueueCreate(1,sizeof(const uint16_t*));
+        frames=xQueueCreate(1,sizeof(PanelStrip));
         TaskHandle_t submitter=nullptr;
         if(!strips || !frames ||
            xTaskCreatePinnedToCore(panel_submit,"lcd_tx",3584,nullptr,5,&submitter,spi_core)!=pdPASS ||
@@ -994,6 +1043,13 @@ void lvgl_display_init(){
         }
     }
     ESP_LOGI("panel","SPI submit core=%d, staging=%s",int(spi_core),frames?"parallel":"sync");
+    normal_buffers[0]=buffer;
+    normal_buffers[1]=second;
+    if(frames && second){
+        list_buffers=static_cast<uint16_t*>(heap_caps_aligned_alloc(64,2*list_bytes,
+                                               MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    }
+    ESP_LOGI("panel","list band bytes=%d",list_buffers?list_bytes:menu_bytes);
     touch_queue=xQueueCreate(16,sizeof(TouchSample));
     if(touch_queue && xTaskCreatePinnedToCore(touch_worker,"touch",4096,nullptr,3,nullptr,0)!=pdPASS){
         vQueueDelete(touch_queue);
@@ -1037,7 +1093,25 @@ static inline void gfx_loop_yield(void)
     last_loop_tick = xTaskGetTickCount();
 }
 
+// Change buffer ownership only between timer passes, after the worker
+// has released the last buffer. Keep map and other pages on
+// their original buffers, including the allocation-failure path.
+static void update_list_buffers(){
+    if(!list_buffers) return;
+    bool active=!direct && ges_show_type==0 && configlvgl_list_visible();
+    if(active==list_mode) return;
+    drain_panel();
+    lv_display_flush_ready(lv_display);
+    prepared_pixels=nullptr;
+    list_mode=active;
+    if(active) lv_display_set_buffers(lv_display,list_buffers,list_buffers+list_bytes/2,
+                                      list_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL);
+    else lv_display_set_buffers(lv_display,normal_buffers[0],normal_buffers[1],
+                                menu_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL);
+}
+
 void lvgl_check_touch(){
+    update_list_buffers();
     // When a GFX page is active, poll touch for gestures and map controls.
     if(ges_show_type != 0 ){
         //Serial.println("ges_show_type != 0");
