@@ -1609,7 +1609,12 @@ static bool drawGestureByDataLvglInternal(int16_t bgType, ges_data_t ges_data,
     bool alarm = attitude_alarm_is_active();
     frameBatteryStatus = battery_get_status();
     uint32_t battery_animation = battery_ui_animation_frame();
-    if(!hasLastGesDataLvgl || last_alarm != alarm || lastBgTypeLvgl != bgType ||
+    // Debugger-only stress budget. Zero on boot. Redraw real samples even
+    // when stationary, without changing the IMU, alarms or recorded data.
+    static volatile uint32_t stress_frames;
+    bool force_frame = bgType == 2 && stress_frames != 0;
+    if(force_frame) --stress_frames;
+    if(force_frame || !hasLastGesDataLvgl || last_alarm != alarm || lastBgTypeLvgl != bgType ||
        last_battery_visible != battery_visible ||
        (BATTERY_ENABLED && lastBatteryRevision != frameBatteryStatus.revision) ||
        (BATTERY_ENABLED && lastBatteryAnimationFrame != battery_animation) ||

@@ -176,6 +176,24 @@ static bool on_sent(esp_lcd_panel_io_handle_t,esp_lcd_panel_io_event_data_t*,voi
     xSemaphoreGiveFromISR(sent,&wake);
     return wake==pdTRUE;
 }
+// esp_lcd posts on_sent from inside the SPI ISR, before the bus lock
+// handoff is complete. A submitter on the other core can re-enter
+// spi_device_acquire_bus during that handoff and sleep forever. Keep
+// every bitmap submission on the core that initialized the SPI bus.
+// CPU0 still stages the next strip while the previous DMA is running.
+struct PanelStrip {
+    int left, top, right;
+    const uint16_t *pixels;
+};
+static QueueHandle_t strips;
+static void panel_submit(void *) {
+    PanelStrip strip;
+    while(xQueueReceive(strips,&strip,portMAX_DELAY)==pdTRUE){
+        ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(panel,strip.left,strip.top,
+                                                  strip.right,strip.top+rows,strip.pixels));
+    }
+}
+
 // The previous canvas is reused by the renderer immediately, so track
 // the last panel contents independently of the two PSRAM canvases.
 static bool full_present=true;
@@ -207,7 +225,14 @@ static void stream_frame(const uint16_t *frame){
             }
         }
         if(n) xSemaphoreTake(sent,portMAX_DELAY);
-        ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(panel,left,y,right,y+rows,dst));
+        // Only one outstanding strip. The consumer copies the descriptor,
+        // and the DMA buffer stays owned until on_sent, even on the last row.
+        if(strips){
+            PanelStrip strip{left,y,right,dst};
+            xQueueSend(strips,&strip,portMAX_DELAY);
+        }else{
+            ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(panel,left,y,right,y+rows,dst));
+        }
         n++;
     }
     if(n) xSemaphoreTake(sent,portMAX_DELAY);
@@ -920,6 +945,7 @@ void lvgl_display_init(){
     bsp_display_config_t cfg={};
     cfg.max_transfer_sz=menu_bytes;
     esp_lcd_panel_io_handle_t io;
+    const BaseType_t spi_core=xPortGetCoreID();
     ESP_ERROR_CHECK(bsp_display_new(&cfg,&panel,&io));
     screen_turns=config_save_get(CONFIG_SAVE_ROTATION);
     ESP_ERROR_CHECK(set_panel_orientation(screen_turns));
@@ -950,15 +976,24 @@ void lvgl_display_init(){
     }
     ESP_LOGI("panel","LVGL=%d direct=%d free internal=%u",second?2:1,dma[0]?2:0,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    // If a worker cannot be allocated, use synchronous presentation
+    // on the UI/SPI core. Never fall back to cross-core SPI submissions.
     idle=xSemaphoreCreateBinary();
-    if(idle){
+    if(idle && dma[0]){
         xSemaphoreGive(idle);
+        strips=xQueueCreate(1,sizeof(PanelStrip));
         frames=xQueueCreate(1,sizeof(const uint16_t*));
-        if(frames && xTaskCreatePinnedToCore(panel_worker,"panel",4096,nullptr,4,nullptr,0)!=pdPASS){
-            vQueueDelete(frames);
-            frames=nullptr;
+        TaskHandle_t submitter=nullptr;
+        if(!strips || !frames ||
+           xTaskCreatePinnedToCore(panel_submit,"lcd_tx",3584,nullptr,5,&submitter,spi_core)!=pdPASS ||
+           xTaskCreatePinnedToCore(panel_worker,"panel",4096,nullptr,4,nullptr,1-spi_core)!=pdPASS){
+            if(submitter) vTaskDelete(submitter);
+            if(strips) vQueueDelete(strips);
+            if(frames) vQueueDelete(frames);
+            strips=frames=nullptr;
         }
     }
+    ESP_LOGI("panel","SPI submit core=%d, staging=%s",int(spi_core),frames?"parallel":"sync");
     touch_queue=xQueueCreate(16,sizeof(TouchSample));
     if(touch_queue && xTaskCreatePinnedToCore(touch_worker,"touch",4096,nullptr,3,nullptr,0)!=pdPASS){
         vQueueDelete(touch_queue);
