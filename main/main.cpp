@@ -3,6 +3,8 @@
 #include "wireless/wifi-station.h"
 #include <lvgl.h>
 #include "gyro/qmi.h"
+#include "gps/zhongkewei-gps.h"
+#include "gps/track-recorder.h"
 #include "button/button.h"
 #include "gyro/flight-recorder.h"
 #include "configui/config-save.h"
@@ -98,6 +100,15 @@ void setup() {
     system_up_ui_lvgl();
     show_gesture();
     button_init();
+    gps_start();
+    track_recorder_init();
     wifi_station_restore();
 }
-void loop() { battery_poll(); button_poll(); lvgl_check_touch(); }
+void loop() {
+    gps_poll();
+    battery_poll();
+    // Keep the snapshots stable. The key sampler continues queuing presses.
+    if(page_slide_tick()) return;
+    button_poll();
+    lvgl_check_touch();
+}

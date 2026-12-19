@@ -1,4 +1,5 @@
-#include "Arduino.h"
+#include <stdint.h>
+#include <stdbool.h>
 
 #ifndef GPSDATA_H
 #define GPSDATA_H
@@ -7,6 +8,7 @@ typedef struct {
     /* data */
     bool fix_valid; // RMC fix is valid and position data is still fresh
     bool heading_valid;
+    bool speed_valid;
     bool altitude_valid;
     uint32_t fix_updated_ms;
     // Same checksum-verified RMC epoch; independent of integer UI/VTG fields.
@@ -33,7 +35,7 @@ typedef struct {
     // China Standard Time (UTC+8), formatted as "YYYY-MM-DD HH:MM:SS".
     char utc_time[20];
 
-    // MPU9250 internal temperature, in degrees Celsius.
+    // QMI8658 internal temperature, in degrees Celsius.
     float mpu_temperature_c;
 } gps_data_t;
 

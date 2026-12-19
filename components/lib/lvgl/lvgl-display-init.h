@@ -10,6 +10,12 @@
 void lvgl_touch_init(void);
 void lvgl_display_init(void);
 void lvgl_check_touch(void);
+#ifdef __cplusplus
+#include "page-slide.h"
+void page_slide_begin(PageSlide direction);
+void page_slide_commit();
+bool page_slide_tick();
+#endif
 
 #ifdef __cplusplus
 extern "C" {

@@ -6,7 +6,7 @@ extern "C" {
 #endif
 typedef struct {
     bool initialized,connected,fusion_enabled,bias_ready,rest_confirmed;
-    float a[3],g[3];
+    float a[3],g[3],temperature_c;
     uint32_t sample_count;
 } qmi_diag_t;
 bool qmi_remount(void);

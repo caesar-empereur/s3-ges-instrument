@@ -148,6 +148,7 @@ static bool ges_angle_changed(float a, float b)
 static bool ges_gps_info_changed(const ges_data_t * a, const ges_data_t * b)
 {
     return a->gps_fix_valid != b->gps_fix_valid ||
+           a->gps_speed_valid != b->gps_speed_valid || a->gps_altitude_valid != b->gps_altitude_valid ||
            a->gps_sat_num != b->gps_sat_num ||
            a->beidou_sat_num != b->beidou_sat_num ||
            a->gps_latitude != b->gps_latitude ||
@@ -328,7 +329,7 @@ static void draw_label_aligned(lv_layer_t * layer, const char * text, lv_area_t 
 }
 
 static void draw_value_box(lv_layer_t * layer, int32_t x, int32_t center_y,
-                           int32_t width, int32_t height, int32_t value,
+                           int32_t width, int32_t height, int32_t value, bool valid,
                            const lv_font_t * font, lv_text_align_t align,
                            lv_color_t bg_color, lv_color_t text_color)
 {
@@ -339,7 +340,7 @@ static void draw_value_box(lv_layer_t * layer, int32_t x, int32_t center_y,
     draw_rect(layer, area, bg_color,
               lv_color_hex(GES_COLOR_BORDER_LV), line_width(1));
     char text[12];
-    if(align==LV_TEXT_ALIGN_CENTER) snprintf(text, sizeof(text), "%ld", (long)value);
+    if(valid) snprintf(text, sizeof(text), "%ld", (long)value);
     else strcpy(text,"--");
     lv_area_t text_area = {
         x + GES_TEXT_PAD_LV, area.y1,
@@ -359,7 +360,7 @@ static void moveYawLvgl(lv_layer_t * layer, int32_t yaw, int16_t uiType,
         GES_SP_H_LV * 0.041667 : YAW_ROTATE_SP_FLOAT_Y_LV;
     draw_value_box(layer, GES_SP_CENTER_X_LV - TWO_SP_WIDTH_LV * 0.5,
                    center_y, TWO_SP_WIDTH_LV, TWO_SP_FLOAT_H_LV(0),
-                   yaw, font_medium(), LV_TEXT_ALIGN_CENTER,
+                   yaw, true, font_medium(), LV_TEXT_ALIGN_CENTER,
                    uiType == 1 ? lv_color_black() : lv_color_hex(YAW_SP_NUM_TEXT_BG_COLOR_LV),
                    lv_color_hex(YAW_SP_NUM_TEXT_COLOR_LV));
 }
@@ -418,7 +419,7 @@ static void drawZeroTapeTicks(lv_layer_t * layer, lv_color_t color)
 }
 
 static void moveTwoSpGraphLvgl(lv_layer_t * layer, int32_t value, bool right,
-                               int16_t uiType, bool cached)
+                               int16_t uiType, bool cached, bool valid)
 {
     if(!cached) {
         drawTapeTicks(layer, value, right, lv_color_hex(TWO_SP_SCALE_LINE_COLOR_LV),
@@ -427,22 +428,22 @@ static void moveTwoSpGraphLvgl(lv_layer_t * layer, int32_t value, bool right,
     int32_t center_y = TWO_SP_CENTER_Y_LV;
     draw_value_box(layer, right ? GES_SP_W_LV - TWO_SP_WIDTH_LV : 0,
                    center_y, TWO_SP_WIDTH_LV, TWO_SP_FLOAT_H_LV(0),
-                   value, font_medium(),
+                   value, valid, font_medium(),
                    right ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT,
                    uiType == 1 ? lv_color_black() : lv_color_hex(TWO_SP_FLOAT_BG_COLOR_LV),
                    lv_color_hex(TWO_SP_FLOAT_TEXT_COLOR_LV));
 }
 
 static void moveAirSpeedGraphLvgl(lv_layer_t * layer, int32_t air_speed_now,
-                                  int16_t uiType, bool cached)
+                                  int16_t uiType, bool cached, bool valid)
 {
-    moveTwoSpGraphLvgl(layer, air_speed_now, false, uiType, cached);
+    moveTwoSpGraphLvgl(layer, air_speed_now, false, uiType, cached, valid);
 }
 
 static void moveAltitudeGraphLvgl(lv_layer_t * layer, int32_t altitude_now,
-                                  int16_t uiType, bool cached)
+                                  int16_t uiType, bool cached, bool valid)
 {
-    moveTwoSpGraphLvgl(layer, altitude_now, true, uiType, cached);
+    moveTwoSpGraphLvgl(layer, altitude_now, true, uiType, cached, valid);
 }
 
 static bool gesture_use_knot(void)
@@ -1504,8 +1505,8 @@ static void drawGesturePageLvgl(int16_t bgType, const ges_data_t * data)
                       lv_color_black(), 0);
         }
 
-        moveAirSpeedGraphLvgl(&layer, LEFT_FLOAT_SP_SHOW_LV == 1 ? air_speed_value : 0, bgType, cached_zero_tapes);
-        moveAltitudeGraphLvgl(&layer, RIGHT_FLOAT_SP_SHOW_LV == 1 ? altitude_value : 0, bgType, cached_zero_tapes);
+        moveAirSpeedGraphLvgl(&layer, LEFT_FLOAT_SP_SHOW_LV == 1 ? air_speed_value : 0, bgType, cached_zero_tapes, data->gps_speed_valid);
+        moveAltitudeGraphLvgl(&layer, RIGHT_FLOAT_SP_SHOW_LV == 1 ? altitude_value : 0, bgType, cached_zero_tapes, data->gps_altitude_valid);
         GES_PROF_MARK(&layer, GES_PROF_TAPES);
 
         /* 中间动态刻度的可视区域同时受左右控件、皇冠区域和底部罗盘限制。 */

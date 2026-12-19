@@ -338,7 +338,7 @@ static void render_compass(int16_t yaw)
                         (lv_point_precise_t){COMPASS_CENTER, COMPASS_CENTER},
                         &lv_font_montserrat_48,
                         lv_color_hex(COMPASS_FIXED_POINTER_COLOR));
-    draw_centered_label(&layer, i18n_get(gps_source ? I18N_HEADING_GPS : I18N_HEADING_MAGNETIC),
+    draw_centered_label(&layer, gps_source ? i18n_get(I18N_HEADING_GPS) : "IMU",
                         (lv_point_precise_t){COMPASS_CENTER, COMPASS_CENTER + COMPASS_SIZE * 0.11f},
                         &app_font_22, lv_color_hex(COMPASS_SCALE_COLOR));
 

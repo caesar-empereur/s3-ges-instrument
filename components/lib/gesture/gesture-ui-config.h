@@ -279,7 +279,7 @@ static inline float ELLIPSE_SP_RADIUS_RATE_LV(int16_t t) {
  * GPS 信息放在第二、第三行：左侧 BDST/GPST，右侧 LON/LAT，同一行水平对齐。
  * 标题一直显示，数值只在定位有效时显示；右上角留给电池。
  */
-#define GPS_INFO_SHOW_LV 0
+#define GPS_INFO_SHOW_LV 1
 #define GPS_INFO_COLOR_LV TWO_SP_SCALE_TEXT_COLOR_LV
 /* 左边距：左上角是圆角，留大一点；右边距：右上角数值较长，尽量靠右。 */
 #define GPS_INFO_MARGIN_X_LV (GES_SP_W_LV * 0.06)

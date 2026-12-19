@@ -31,7 +31,7 @@ typedef struct {
     int16_t gps_fix_valid;
     int16_t gps_sat_num;
     int16_t beidou_sat_num;
-    int16_t gps_reserved;
+    bool gps_speed_valid, gps_altitude_valid;
     float gps_latitude;
     float gps_longitude;
     /* 0=normal, 1=waiting for stationary gyro calibration, 2=range exceeded. */

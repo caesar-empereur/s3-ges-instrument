@@ -25,6 +25,9 @@ idf_component_register(
     "gesture/gesture-fps.c"
     "gesture/horizon-draw-lvgl.c"
     "speed/speed-ui.c"
+    "gps/zhongkewei-gps.cpp"
+    "gps/gps-ui-lvgl.cpp"
+    "gps/track-recorder.cpp"
     "map/map-sd.cpp"
     "map/sd-browser.cpp"
     "map/map-ui.cpp"
@@ -53,6 +56,7 @@ idf_component_register(
 	esp_lcd
 	esp_adc
 	esp_driver_gpio
+    esp_driver_uart
 	esp_driver_i2c
 	esp_driver_i2s
 	esp_driver_ledc

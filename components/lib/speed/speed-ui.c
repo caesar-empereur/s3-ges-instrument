@@ -1,3 +1,4 @@
+#include <string.h>
 #include "speed-ui.h"
 #include "speed-ui-config.h"
 #include "../configui/config-save.h"
@@ -10,7 +11,7 @@ static lv_obj_t * speed_digit_labels[SPEED_UI_DIGIT_COUNT];
 static lv_obj_t * speed_glow;
 static bool styles_initialized;
 static int32_t speed_digit_count;
-static int32_t last_speed_value = -1;
+static int32_t last_speed_value = -2;
 static uint32_t last_speed_color;
 static int32_t last_speed_range_max;
 static int32_t speed_canvas_x = SPEED_UI_CANVAS_DEFAULT_X;
@@ -124,7 +125,7 @@ static void apply_speed_range(int32_t max_value)
     lv_scale_set_section_range(speed_scale, scale_mid_section, quarter * 2, quarter * 3);
     lv_scale_set_section_range(speed_scale, scale_high_section, quarter * 3, max_value);
     last_speed_range_max = max_value;
-    last_speed_value = -1;
+    last_speed_value = -2;
     last_speed_color = 0;
     lv_obj_invalidate(speed_scale);
     lv_obj_invalidate(speed_progress);
@@ -133,9 +134,10 @@ static void apply_speed_range(int32_t max_value)
 static void update_speed_digits(int32_t value)
 {
     char text[12];
-    lv_snprintf(text, sizeof(text), "--");
+    if(value<0) strcpy(text,"--");
+    else lv_snprintf(text,sizeof(text),"%ld",(long)value);
 
-    int32_t digit_count = 2;
+    int32_t digit_count = value>=0 ? 1 : 2;
     if(value >= 1000) {
         digit_count = 4;
     }
@@ -271,12 +273,12 @@ static void speed_ui_update(float speed)
         apply_speed_range(max_value);
     }
 
-    int32_t value = round_speed(speed);
+    int32_t value = speed<0 ? -1 : round_speed(speed);
     if(value == last_speed_value) {
         return;
     }
 
-    int32_t ring_value = LV_MIN(value, max_value);
+    int32_t ring_value = LV_CLAMP(0, value, max_value);
     lv_arc_set_value(speed_progress, ring_value);
     update_speed_digits(value);
 

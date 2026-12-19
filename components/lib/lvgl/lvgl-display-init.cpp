@@ -178,6 +178,14 @@ static bool async_mode;
 static SemaphoreHandle_t idle;
 static QueueHandle_t frames;
 static bool direct;
+static const uint16_t *last_direct_frame;
+static struct {
+    uint16_t *from, *to;
+    PageSlide direction;
+    bool captured;
+    int64_t start;
+    int count, revealed;
+} slide;
 static esp_lcd_panel_handle_t panel;
 static SemaphoreHandle_t sent;
 static bool on_sent(esp_lcd_panel_io_handle_t,esp_lcd_panel_io_event_data_t*,void*)
@@ -195,6 +203,7 @@ struct PanelStrip {
     int left, top, right, bottom;
     const uint16_t *pixels;
     bool final=false;
+    int slide_distance_px=0;
 };
 static QueueHandle_t strips;
 static void panel_submit(void *) {
@@ -289,10 +298,12 @@ static void stream_lvgl(const PanelStrip &area){
     }
 }
 
+static void stream_slide(int distance);
 static void panel_worker(void*){
     PanelStrip job;
     while(xQueueReceive(frames,&job,portMAX_DELAY)){
-        if(job.right) stream_lvgl(job);
+        if(job.slide_distance_px) stream_slide(job.slide_distance_px);
+        else if(job.right) stream_lvgl(job);
         else stream_frame(job.pixels);
         xSemaphoreGive(idle);
     }
@@ -340,6 +351,12 @@ void lvgl_set_external_present(bool active){
 }
 bool lvgl_present_external_frame(const uint16_t* frame,uint32_t w,uint32_t h,uint32_t stride){
     if(!direct || !dma[0] || !dma[1] || !frame || w!=480 || h!=480 || stride!=960) return false;
+    last_direct_frame=frame;
+    if(slide.from){
+        memcpy(slide.to,frame,480*960);
+        slide.captured=true;
+        return true;
+    }
     if(!frames || !ges_has_two_buffers()){
         stream_frame(frame);
         return true;
@@ -381,6 +398,11 @@ static void wait_panel(lv_display_t *disp){
 }
 static void my_disp_flush(lv_display_t *disp,const lv_area_t *a,uint8_t *pixels){
     if(direct){lv_display_flush_ready(disp);return;}
+    if(slide.from){
+        slide.captured=true;
+        lv_display_flush_ready(disp);
+        return;
+    }
     if(async_mode){
         // LVGL alternates buffers. Wait only when it has finished drawing
         // the next one, never at the end of the current list frame.
@@ -402,6 +424,101 @@ static void my_disp_flush(lv_display_t *disp,const lv_area_t *a,uint8_t *pixels)
         lv_display_flush_ready(disp);
     }
 }
+void page_slide_begin(PageSlide direction){
+    if(slide.from || !async_buffers || async_bytes!=480*960 || (direct && !last_direct_frame)) return;
+    // Render each snapshot once, directly into its own full-screen buffer.
+    drain_panel();
+    lv_display_flush_ready(lv_display);
+    prepared_pixels=nullptr;
+    async_mode=false;
+    slide.from=async_buffers;
+    slide.to=async_buffers+480*480;
+    slide.direction=direction;
+    if(direction==PageSlide::MenuUp){
+        if(direct) memcpy(slide.from,last_direct_frame,480*960);
+        else {
+            lv_display_set_buffers(lv_display,slide.from,nullptr,async_bytes,LV_DISPLAY_RENDER_MODE_FULL);
+            lvgl_clear_and_refresh_screen();
+        }
+    }
+    slide.captured=false;
+    lv_display_set_buffers(lv_display,slide.to,nullptr,async_bytes,LV_DISPLAY_RENDER_MODE_FULL);
+}
+
+void page_slide_commit(){
+    if(!slide.from) return;
+    if(!direct && !slide.captured) lvgl_clear_and_refresh_screen();
+    lv_display_set_buffers(lv_display,normal_buffers[0],normal_buffers[1],
+                           menu_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL);
+    if(!slide.captured){
+        slide={};
+        if(!direct) lv_obj_invalidate(lv_screen_active());
+        return;
+    }
+    full_present=true;
+    lv_draw_sw_rgb565_swap(slide.to,480*480);
+    if(slide.direction==PageSlide::MenuUp) lv_draw_sw_rgb565_swap(slide.from,480*480);
+    slide.start=esp_timer_get_time();
+}
+
+static void stream_slide(int distance){
+    if(slide.direction!=PageSlide::MenuUp){
+        int n=0;
+        while(slide.revealed<distance){
+            RevealBand band(slide.direction,slide.revealed,distance,rows);
+            auto *out=dma[n&1];
+            band.copy(out,slide.to);
+            if(n++) xSemaphoreTake(sent,portMAX_DELAY);
+            PanelStrip strip{band.x,0,band.x+band.width,480,out};
+            xQueueSend(strips,&strip,portMAX_DELAY);
+            slide.revealed+=band.width;
+        }
+        if(n) xSemaphoreTake(sent,portMAX_DELAY);
+        return;
+    }
+    // Menu covers a stationary image. Rows above the leading edge never change.
+    const int first=(480-distance)/rows*rows;
+    for(int y=first;y<480;y+=rows){
+        auto *out=dma[(y/rows)&1];
+        for(int i=0;i<rows;i++)
+            menu_row(out+i*480,slide.from,slide.to,distance,y+i);
+        if(y!=first) xSemaphoreTake(sent,portMAX_DELAY);
+        PanelStrip strip{0,y,480,y+rows,out};
+        xQueueSend(strips,&strip,portMAX_DELAY);
+    }
+    xSemaphoreTake(sent,portMAX_DELAY);
+}
+
+bool page_slide_tick(){
+    if(!slide.start) return false;
+    const int64_t now=esp_timer_get_time();
+    const bool menu=slide.direction==PageSlide::MenuUp;
+    const int elapsed=(now-slide.start)/1000;
+    const int distance=menu ? slide_distance(elapsed+16,450) : reveal_next(elapsed,slide.revealed);
+    if(distance<=slide.revealed){
+        vTaskDelay(1);
+        return true;
+    }
+    queue_panel({0,0,0,0,nullptr,false,distance});
+    drain_panel();
+    // A pair of columns is not a frame. Keep FPS accounting at the original
+    // sampling cadence while pacing the edge independently.
+    if(menu || elapsed>=slide.count*16 || distance==480){
+        fps_monitor_frame_presented(esp_timer_get_time()-now);
+        ++slide.count;
+    }
+    if(distance==480){
+        ESP_LOGI("slide","direction=%d samples=%d columns=%d duration=%dms",int(slide.direction),
+                 slide.count,slide.revealed,int((esp_timer_get_time()-slide.start)/1000));
+        slide={};
+    }
+    if(!menu) return true;
+    // Pace short menu transfers at about 60 Hz.
+    int wait_ms=16-int((esp_timer_get_time()-now)/1000);
+    if(wait_ms>0) vTaskDelay(pdMS_TO_TICKS(wait_ms));
+    return true;
+}
+
 void my_touchpad_read(lv_indev_t *indev, lv_indev_data_t *data) {
 #if ACTIVE_SCREEN_TYPE == SCREEN_TYPE_WAVESHARE_S3
     // The attitude/map page polls the same controller in lvgl_check_touch().
@@ -1121,7 +1238,7 @@ static inline void gfx_loop_yield(void)
 // has released the last buffer. Keep other pages on
 // their original buffers, including the allocation-failure path.
 static void update_async_buffers(){
-    if(!async_buffers) return;
+    if(!async_buffers || slide.from) return;
     bool active=!direct && (ges_show_type==7 ||
                              (ges_show_type==0 && configlvgl_list_visible()));
     if(active==async_mode) return;

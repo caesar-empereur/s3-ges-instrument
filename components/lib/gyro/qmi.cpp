@@ -230,7 +230,7 @@ static void sample_task(void*){
             next_log=now+(d.sample_count<4000 || now<trace_until ? 1000000 : 10000000);
         }
         portENTER_CRITICAL(&guard);
-        latest=data; diag=d; timestamp=now;
+        latest=data; diag=d; diag.temperature_c=raw[0]/256.f; timestamp=now;
         portEXIT_CRITICAL(&guard);
     }
 }

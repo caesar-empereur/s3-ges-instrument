@@ -1,5 +1,5 @@
 #include "map-ui.h"
-#include "tile-grid.h"
+#include <Arduino.h>
 #include <utility>
 #include "map-ui-config.h"
 #include "map-sd.h"
@@ -40,6 +40,30 @@ static lv_obj_t * s_screen;
 static lv_obj_t * s_root;
 static lv_obj_t * s_canvas;
 static lv_obj_t * s_tile_img[9];
+
+// Keep each absolute tile in the same slot as the viewport moves. Neighbours
+// can be negative at world edges, before the bounds check in the draw loop.
+namespace map_grid {
+static constexpr int wrap(int32_t coordinate)
+{
+    const int r = coordinate % 3;
+    return r < 0 ? r + 3 : r;
+}
+
+static constexpr int slot(int32_t x, int32_t y)
+{
+    return wrap(y) * 3 + wrap(x);
+}
+
+static_assert(slot(-1, -1) == 8 && slot(0, 0) == 0 && slot(3, 3) == 0);
+static_assert([] {
+    unsigned used = 0;
+    for(int y = -1; y <= 1; ++y)
+        for(int x = -1; x <= 1; ++x)
+            used |= 1u << slot(x, y);
+    return used == 0x1ffu;
+}(), "A 3x3 viewport must use all nine tile slots");
+}
 static lv_obj_t * s_gps_marker;
 static lv_obj_t * s_title_label;
 static lv_obj_t * s_status_label;

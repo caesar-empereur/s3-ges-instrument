@@ -30,6 +30,10 @@ void lvgl_clear_and_refresh_screen(void);
 
 #include "../gesture/gesture-fps.h"
 #include "../gyro/qmi.h"
+#include "../gyro/qmi-diag.h"
+#include "../gps/zhongkewei-gps.h"
+#include "../gps/gps-ui-lvgl.h"
+#include "../gps/track-recorder.h"
 #include "../speed/speed-ui.h"
 #include "../map/map-ui.h"
 #include "../lvgl/lvgl-display-init.h"
@@ -42,7 +46,7 @@ String inputString = "";
 bool stringComplete = false;
 
 ges_data_t ges_data_curr;
-gps_data_t offline_map_data;
+gps_data_t gps_data_ref;
 
 
 int ges_show_type = 2;  //状态标记变量. 0代表LVGL显示中, 非0代表GFX显示中
@@ -74,6 +78,7 @@ static const int gfx_pages[] = {
     // 3,
 #if !REFRESH_LAYOUT_STRIP
     4,
+    5,
 #endif
     6,
 #if !REFRESH_LAYOUT_RECTANGLE
@@ -205,18 +210,37 @@ static ges_data_t get_attitude_display_data(void)
         data.yaw = (int16_t)((ges_data_curr.yaw + 360) % 360);
     }
 
+    data.gps_fix_valid=gps_data_ref.fix_valid;
+    if(data.gps_fix_valid){
+        data.gps_sat_num=gps_data_ref.gps_sat_num;
+        data.beidou_sat_num=gps_data_ref.beidou_sat_num;
+        data.gps_latitude=gps_data_ref.latitude;
+        data.gps_longitude=gps_data_ref.longitude;
+    }
+    // GPS gives ground speed and MSL altitude, not pitot speed or pressure.
+    data.gps_speed_valid=gps_data_ref.speed_valid;
+    data.gps_altitude_valid=gps_data_ref.altitude_valid;
+    if(data.gps_speed_valid){
+        data.ground_speed=data.air_speed=gps_data_ref.speed;
+        data.air_speed_kont=gps_data_ref.speed_kont;
+    }
+    if(data.gps_altitude_valid){
+        data.altitude=gps_data_ref.altitude;
+        data.altitude_feet=gps_data_ref.altitude_feet;
+    }
     return data;
 }
 
 static float get_speedometer_speed(void)
 {
-    return 0;
+    return gps_data_ref.speed_valid ? gps_data_ref.speed_mps * 3.6f : -1.f;
 }
 
 static int16_t get_compass_heading(void)
 {
-    compass_lvgl_set_heading_status(false,false,false);
-    return ges_data_curr.yaw;
+    bool gps=config_save_get(CONFIG_SAVE_HEADING_SOURCE)==HEADING_GPS;
+    compass_lvgl_set_heading_status(gps,gps_data_ref.fix_valid,gps_data_ref.heading_valid);
+    return gps ? gps_data_ref.heading : ges_data_curr.yaw;
 }
 
 static void get_gfx_page_size(int screen_type, int32_t * width, int32_t * height)
@@ -229,6 +253,9 @@ static void get_gfx_page_size(int screen_type, int32_t * width, int32_t * height
         page = compass_lvgl_get_canvas();
     }
 
+    else if(screen_type == 5) {
+        page = gps_ui_lvgl_get_canvas();
+    }
     else if(screen_type == 6) {
         page = speed_ui_get_canvas();
     }
@@ -266,13 +293,19 @@ static void draw_gfx_screen_at(int screen_type, int32_t x, int32_t y)
         compass_lvgl_draw_at(get_compass_heading(), x, y);
     }
 
+    else if(screen_type == 5){
+        qmi_diag_t qmi{};
+        qmi_diag_get(&qmi);
+        gps_data_ref.mpu_temperature_c=qmi.connected ? qmi.temperature_c : NAN;
+        gps_ui_draw_at(gps_data_ref,x,y);
+    }
     else if(screen_type == 6){
         speed_ui_draw_at(get_speedometer_speed(), x, y);
     }
     else if(screen_type == 7){
         
         map_ui_set_heading(ges_data_curr.yaw);
-        map_ui_draw_at(offline_map_data, x, y);
+        map_ui_draw_at(gps_data_ref, x, y);
     }
 }
 
@@ -301,11 +334,18 @@ extern "C" void show_gesture(){
 
 
 extern "C" void ges_show_handler(){
+    // Both the physical buttons and touch gestures arrive here before drawing.
+    if(rendered_screen_type > 0 && ges_show_type > 0 && rendered_screen_type != ges_show_type) {
+        page_slide_begin(gfx_next_screen_type(rendered_screen_type) == ges_show_type
+                         ? PageSlide::Left : PageSlide::Right);
+    }
     int64_t loop_start_us = esp_timer_get_time();
     gesture_fps_set_active(ges_lvgl_is_attitude_type(ges_show_type));
     int64_t sensor_start_us = loop_start_us;
 #if !APP_TOUCH_ISOLATION_ENABLED
     ges_data_curr = qmi_read();
+    gps_data_ref = get_gps_data();
+    track_recorder_update(gps_data_ref);
 #endif
     ges_data_t alarm_data = get_attitude_display_data();
     attitude_angles_t fresh_angles;
@@ -415,7 +455,7 @@ extern "C" void ges_show_handler(){
                 
                 last_map_update_ms = now;
             }
-            map_ui_draw_at(offline_map_data, 0, 0);
+            map_ui_draw_at(gps_data_ref, 0, 0);
             uint32_t ui_us = (uint32_t)(esp_timer_get_time() - ui_start_us);
             map_perf.ui_total_us += ui_us;
             update_max_us(&map_perf.ui_max_us, ui_us);
@@ -474,7 +514,10 @@ extern "C" void ges_show_handler(){
             ESP_LOGI(TAG, "Left speed screen, current GFX screen=%d", ges_show_type);
         }
         int64_t ui_start_us = esp_timer_get_time();
-        if(!gfx_screen_updated || ges_lvgl_is_attitude_type(ges_show_type) || ges_show_type==4){
+        static uint32_t last_gps_draw;
+        const bool draw_gps=ges_show_type==5 && (screen_changed || millis()-last_gps_draw>=250);
+        if(draw_gps || (!gfx_screen_updated && ges_show_type!=5) || ges_lvgl_is_attitude_type(ges_show_type) || ges_show_type==4){
+            if(draw_gps) last_gps_draw=millis();
             draw_current_gfx_screen();
             gfx_screen_updated = true;
         }
@@ -514,6 +557,7 @@ extern "C" void ges_show_handler(){
         fps_monitor_record_loop(sensor_us, 0, (uint32_t)(esp_timer_get_time() - lvgl_start_us));
     }
 
+    page_slide_commit();
     rendered_screen_type = ges_show_type;
 }
 
@@ -525,6 +569,7 @@ extern "C" void update_gfx_screen(){
 }
 
 extern "C" void return_to_lvgl(){
+    if(ges_show_type > 0) page_slide_begin(PageSlide::MenuUp);
     // 从 GFX 页面回到配置菜单时，记住上一次 GFX 页面，下一次 show_gesture 可以恢复。
     if(ges_show_type >= 1 && ges_show_type <= GFX_SCREENS){
         last_gfx_show_type = ges_show_type;
