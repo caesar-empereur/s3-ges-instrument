@@ -46,6 +46,7 @@ static uint8_t touch_cnt = 0;
 static bool touch_pressed = false;
 static const char * MAP_TOUCH_TAG = "map_touch";
 static bool ignore_gfx_gesture_until_release = false;
+static portMUX_TYPE flush_mux=portMUX_INITIALIZER_UNLOCKED;
 static uint32_t flush_count;
 static uint64_t flush_pixels;
 static uint64_t flush_total_us;
@@ -57,6 +58,7 @@ extern "C" void lvgl_ignore_gfx_gesture_until_release(void) {
 
 extern "C" void lvgl_get_and_reset_flush_stats(uint32_t * count, uint64_t * pixels,
                                                 uint64_t * total_us, uint32_t * max_us) {
+    portENTER_CRITICAL(&flush_mux);
     *count = flush_count;
     *pixels = flush_pixels;
     *total_us = flush_total_us;
@@ -65,6 +67,7 @@ extern "C" void lvgl_get_and_reset_flush_stats(uint32_t * count, uint64_t * pixe
     flush_pixels = 0;
     flush_total_us = 0;
     flush_max_us = 0;
+    portEXIT_CRITICAL(&flush_mux);
 }
 
 
@@ -168,10 +171,10 @@ static constexpr int menu_bytes=288*24*2;
 static uint16_t *dma[2];
 // Render the scrolling list in larger bands to avoid 20 object-tree walks
 // per frame. Keep the physical DMA strip size and touch polling unchanged.
-static constexpr int list_bytes=288*480*2;
-static uint16_t *list_buffers;
+static int async_bytes=480*480*2;
+static uint16_t *async_buffers;
 static void *normal_buffers[2];
-static bool list_mode;
+static bool async_mode;
 static SemaphoreHandle_t idle;
 static QueueHandle_t frames;
 static bool direct;
@@ -248,9 +251,10 @@ static void stream_frame(const uint16_t *frame){
     full_present=!tiles;
     if(n) fps_monitor_frame_presented(esp_timer_get_time()-start);
 }
-static void stream_list(const PanelStrip &area){
+static void stream_lvgl(const PanelStrip &area){
     static int64_t start;
-    if(!start) start=esp_timer_get_time();
+    const int64_t begin=esp_timer_get_time();
+    if(!start) start=begin;
     const int width=area.right-area.left;
     const int lines=(menu_bytes/(2*width)) & ~1;
     const auto *src=reinterpret_cast<const uint32_t*>(area.pixels);
@@ -269,8 +273,18 @@ static void stream_list(const PanelStrip &area){
         xQueueSend(strips,&strip,portMAX_DELAY);
     }
     xSemaphoreTake(sent,portMAX_DELAY);
+    // A subsequent LVGL wait can be seconds later when the view is idle.
+    // Measure on DMA completion instead, alongside the actual frame count.
+    const int64_t end=esp_timer_get_time();
+    const uint32_t us=end-begin;
+    portENTER_CRITICAL(&flush_mux);
+    flush_count++;
+    flush_pixels+=width*(area.bottom-area.top);
+    flush_total_us+=us;
+    if(us>flush_max_us) flush_max_us=us;
+    portEXIT_CRITICAL(&flush_mux);
     if(area.final){
-        fps_monitor_frame_presented(esp_timer_get_time()-start);
+        fps_monitor_frame_presented(end-start);
         start=0;
     }
 }
@@ -278,7 +292,7 @@ static void stream_list(const PanelStrip &area){
 static void panel_worker(void*){
     PanelStrip job;
     while(xQueueReceive(frames,&job,portMAX_DELAY)){
-        if(job.right) stream_list(job);
+        if(job.right) stream_lvgl(job);
         else stream_frame(job.pixels);
         xSemaphoreGive(idle);
     }
@@ -296,7 +310,7 @@ extern "C" bool lvgl_set_screen_rotation(uint8_t turns){
     // Finish any outstanding menu transfer before changing panel orientation.
     if(turns>3 || direct) return false;
     if(turns==screen_turns) return true;
-    if(list_mode) drain_panel();
+    if(async_mode) drain_panel();
     if(set_panel_orientation(turns)!=ESP_OK) return false;
     if(!config_save_set(CONFIG_SAVE_ROTATION,turns)){
         ESP_ERROR_CHECK(set_panel_orientation(screen_turns));
@@ -310,7 +324,7 @@ extern "C" bool lvgl_set_screen_rotation(uint8_t turns){
 }
 void lvgl_set_external_present(bool active){
     if(direct==active) return;
-    if((direct || list_mode) && frames) drain_panel();
+    if((direct || async_mode) && frames) drain_panel();
     if(active) full_present=true;
     direct=active;
     battery_ui_set_direct_present(active);
@@ -346,7 +360,10 @@ static void wait_panel(lv_display_t *disp){
     // LVGL 9.4 partial double buffering waits after drawing the next strip.
     // Endian-convert that strip while the previous one is still on the bus.
     // The manual final wait and single-buffer fallback have no next strip.
-    if(list_mode){drain_panel();return;}
+    if(async_mode){
+        drain_panel();
+        return;
+    }
     if(!last_block && lv_display_is_double_buffered(disp)){
         auto *next=lv_display_get_buf_active(disp);
         prepared_pixels=next->data;
@@ -364,7 +381,7 @@ static void wait_panel(lv_display_t *disp){
 }
 static void my_disp_flush(lv_display_t *disp,const lv_area_t *a,uint8_t *pixels){
     if(direct){lv_display_flush_ready(disp);return;}
-    if(list_mode){
+    if(async_mode){
         // LVGL alternates buffers. Wait only when it has finished drawing
         // the next one, never at the end of the current list frame.
         queue_panel({a->x1,a->y1,a->x2+1,a->y2+1,reinterpret_cast<uint16_t*>(pixels),
@@ -942,7 +959,11 @@ static bool handle_map_touch_sample(bool pressed, const uint16_t * raw_x,
 
     if(map_drag_active) {
         if(abs(dx) >= 2 || abs(dy) >= 2) {
-            map_ui_pan_by_pixels(dx * 2, dy * 2);
+            // Keep a one-pixel noise floor, but accumulate slow movements
+            // from the last accepted coordinate instead of discarding them.
+            map_ui_pan_by_pixels(dx,dy);
+            last_x=ui_x[0];
+            last_y=ui_y[0];
             map_ui_finish_interaction();
             drag_move_count++;
             if(last_drag_log_ms == 0 || now - last_drag_log_ms >= 500) {
@@ -956,8 +977,6 @@ static bool handle_map_touch_sample(bool pressed, const uint16_t * raw_x,
                          (long)total_dy);
             }
         }
-        last_x = ui_x[0];
-        last_y = ui_y[0];
         log_map_touch_stats(point_count, true, false);
         return true;
     }
@@ -1046,10 +1065,15 @@ void lvgl_display_init(){
     normal_buffers[0]=buffer;
     normal_buffers[1]=second;
     if(frames && second){
-        list_buffers=static_cast<uint16_t*>(heap_caps_aligned_alloc(64,2*list_bytes,
+        async_buffers=static_cast<uint16_t*>(heap_caps_aligned_alloc(64,2*async_bytes,
                                                MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+        if(!async_buffers){
+            async_bytes=288*480*2;
+            async_buffers=static_cast<uint16_t*>(heap_caps_aligned_alloc(64,2*async_bytes,
+                                                 MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+        }
     }
-    ESP_LOGI("panel","list band bytes=%d",list_buffers?list_bytes:menu_bytes);
+    ESP_LOGI("panel","async LVGL buffer bytes=%d",async_buffers?async_bytes:menu_bytes);
     touch_queue=xQueueCreate(16,sizeof(TouchSample));
     if(touch_queue && xTaskCreatePinnedToCore(touch_worker,"touch",4096,nullptr,3,nullptr,0)!=pdPASS){
         vQueueDelete(touch_queue);
@@ -1094,24 +1118,25 @@ static inline void gfx_loop_yield(void)
 }
 
 // Change buffer ownership only between timer passes, after the worker
-// has released the last buffer. Keep map and other pages on
+// has released the last buffer. Keep other pages on
 // their original buffers, including the allocation-failure path.
-static void update_list_buffers(){
-    if(!list_buffers) return;
-    bool active=!direct && ges_show_type==0 && configlvgl_list_visible();
-    if(active==list_mode) return;
+static void update_async_buffers(){
+    if(!async_buffers) return;
+    bool active=!direct && (ges_show_type==7 ||
+                             (ges_show_type==0 && configlvgl_list_visible()));
+    if(active==async_mode) return;
     drain_panel();
     lv_display_flush_ready(lv_display);
     prepared_pixels=nullptr;
-    list_mode=active;
-    if(active) lv_display_set_buffers(lv_display,list_buffers,list_buffers+list_bytes/2,
-                                      list_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL);
+    async_mode=active;
+    if(active) lv_display_set_buffers(lv_display,async_buffers,async_buffers+async_bytes/2,
+                                      async_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL);
     else lv_display_set_buffers(lv_display,normal_buffers[0],normal_buffers[1],
                                 menu_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL);
 }
 
 void lvgl_check_touch(){
-    update_list_buffers();
+    update_async_buffers();
     // When a GFX page is active, poll touch for gestures and map controls.
     if(ges_show_type != 0 ){
         //Serial.println("ges_show_type != 0");

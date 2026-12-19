@@ -1,4 +1,6 @@
 #include "map-ui.h"
+#include "tile-grid.h"
+#include <utility>
 #include "map-ui-config.h"
 #include "map-sd.h"
 #include "osm-tiles.h"
@@ -62,8 +64,6 @@ static TaskHandle_t s_tile_load_task;
 static uint8_t s_zoom = MAP_UI_DEFAULT_ZOOM;
 static int32_t s_canvas_x;
 static int32_t s_canvas_y;
-static int32_t s_last_center_x = INT32_MIN;
-static int32_t s_last_center_y = INT32_MIN;
 static bool s_last_mounted;
 static bool s_center_initialized;
 static bool s_follow_gps = true;
@@ -261,39 +261,6 @@ static void prepare_rgb565_tile_dsc(int32_t idx)
     s_tile_dsc[idx].data = s_tile_rgb565[idx];
 }
 
-static bool ensure_tile_cache_buffer(int32_t idx)
-{
-    if(s_tile_cache_rgb565[idx] != NULL) {
-        return true;
-    }
-
-    s_tile_cache_rgb565[idx] = (uint8_t *)heap_caps_malloc(
-        TILE_BYTES_RGB565, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if(s_tile_cache_rgb565[idx] == NULL) {
-        s_tile_cache_rgb565[idx] = (uint8_t *)heap_caps_malloc(
-            TILE_BYTES_RGB565, MALLOC_CAP_8BIT);
-    }
-    if(s_tile_cache_rgb565[idx] == NULL) {
-        ESP_LOGW(TAG, "Failed to allocate tile cache buffer idx=%ld", (long)idx);
-        return false;
-    }
-    return true;
-}
-
-static bool key_is_visible_tile(const char * key)
-{
-    if(key == NULL || key[0] == '\0') {
-        return false;
-    }
-
-    for(int32_t i = 0; i < 9; i++) {
-        if(s_tile_keys[i][0] != '\0' && strcmp(s_tile_keys[i], key) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static int32_t find_cached_tile(const char * key)
 {
     if(key == NULL || key[0] == '\0') {
@@ -319,63 +286,42 @@ static int32_t find_tile_cache_victim(void)
         }
     }
 
-    int32_t victim = -1;
-    uint32_t oldest = UINT32_MAX;
-    for(int32_t i = 0; i < MAP_UI_TILE_MEMORY_CACHE_COUNT; i++) {
-        if(key_is_visible_tile(s_tile_cache_keys[i])) {
-            continue;
-        }
-        if(s_tile_cache_used[i] < oldest) {
-            oldest = s_tile_cache_used[i];
-            victim = i;
-        }
-    }
-
-    if(victim >= 0) {
-        return victim;
-    }
-
-    oldest = UINT32_MAX;
-    for(int32_t i = 0; i < MAP_UI_TILE_MEMORY_CACHE_COUNT; i++) {
-        if(s_tile_cache_used[i] < oldest) {
-            oldest = s_tile_cache_used[i];
-            victim = i;
-        }
-    }
+    int victim=0;
+    for(int i=1;i<MAP_UI_TILE_MEMORY_CACHE_COUNT;i++)
+        if(s_tile_cache_used[i]<s_tile_cache_used[victim]) victim=i;
     return victim;
 }
 
-static bool remember_tile_cache_from_slot(int32_t slot_idx, const char * key)
+// A decoded RGB565 tile has exactly one owner: a viewport slot or the LRU.
+// Move the buffer instead of copying 128 KiB twice on each boundary crossing.
+// Only the UI thread exchanges pointers, never while the SD task owns a slot.
+static void retire_tile(int idx, const char *key)
 {
-    if(slot_idx < 0 || slot_idx >= 9 || key == NULL || key[0] == '\0' ||
-       s_tile_rgb565[slot_idx] == NULL) {
-        return false;
-    }
-
-    int32_t cache_idx = find_cached_tile(key);
-    if(cache_idx < 0) {
-        cache_idx = find_tile_cache_victim();
-    }
-    if(cache_idx < 0 || !ensure_tile_cache_buffer(cache_idx)) {
-        return false;
-    }
-
-    memcpy(s_tile_cache_rgb565[cache_idx], s_tile_rgb565[slot_idx], TILE_BYTES_RGB565);
-    snprintf(s_tile_cache_keys[cache_idx], sizeof(s_tile_cache_keys[cache_idx]), "%s", key);
-    s_tile_cache_used[cache_idx] = ++s_tile_cache_clock;
-    return true;
+    if(!s_tile_rgb565[idx] || !key[0] || find_cached_tile(key)>=0) return;
+    int victim=find_tile_cache_victim();
+    std::swap(s_tile_cache_rgb565[victim],s_tile_rgb565[idx]);
+    strlcpy(s_tile_cache_keys[victim],key,sizeof s_tile_cache_keys[victim]);
+    s_tile_cache_used[victim]=++s_tile_cache_clock;
 }
 
-static bool restore_tile_cache_to_slot(int32_t cache_idx, int32_t slot_idx, const char * key)
+static void hide_tile(int idx)
 {
-    if(cache_idx < 0 || cache_idx >= MAP_UI_TILE_MEMORY_CACHE_COUNT ||
-       slot_idx < 0 || slot_idx >= 9 ||
-       s_tile_cache_rgb565[cache_idx] == NULL ||
-       !ensure_tile_buffer(slot_idx)) {
-        return false;
+    lv_obj_add_flag(s_tile_img[idx],LV_OBJ_FLAG_HIDDEN);
+    if(s_tile_source[idx]=='R' && s_tile_load_state[idx]==TILE_LOAD_IDLE){
+        lv_image_cache_drop(&s_tile_dsc[idx]);
+        retire_tile(idx,s_tile_keys[idx]);
     }
+    s_tile_keys[idx][0]=0;
+    s_tile_source[idx]=0;
+}
 
-    memcpy(s_tile_rgb565[slot_idx], s_tile_cache_rgb565[cache_idx], TILE_BYTES_RGB565);
+static bool restore_tile_cache_to_slot(int cache_idx,int slot_idx,const char *key)
+{
+    if(cache_idx<0 || !s_tile_cache_rgb565[cache_idx]) return false;
+    // An online replacement can displace a valid SD/preview tile.
+    std::swap(s_tile_rgb565[slot_idx],s_tile_cache_rgb565[cache_idx]);
+    strlcpy(s_tile_cache_keys[cache_idx],s_tile_source[slot_idx]=='R'?
+            s_tile_keys[slot_idx]:"",sizeof s_tile_cache_keys[cache_idx]);
     prepare_rgb565_tile_dsc(slot_idx);
     lv_image_cache_drop(&s_tile_dsc[slot_idx]);
     lv_image_set_src(s_tile_img[slot_idx], &s_tile_dsc[slot_idx]);
@@ -542,64 +488,6 @@ static void remember_missing_tile_key(const char * key)
     snprintf(s_missing_tile_keys[s_missing_tile_next],
              sizeof(s_missing_tile_keys[s_missing_tile_next]), "%s", key);
     s_missing_tile_next = (s_missing_tile_next + 1) % MAP_UI_MISSING_TILE_CACHE_COUNT;
-}
-
-static bool tile_slot_ready_with_key(int32_t idx, const char * key)
-{
-    return idx >= 0 && idx < 9 &&
-           s_tile_load_state[idx] == TILE_LOAD_IDLE &&
-           s_tile_keys[idx][0] != '\0' &&
-           s_tile_source[idx] == 'R' &&
-           strcmp(s_tile_keys[idx], key) == 0;
-}
-
-static int32_t find_reusable_tile_slot(const char * key, const bool processed[9])
-{
-    for(int32_t i = 0; i < 9; i++) {
-        if(!processed[i] && tile_slot_ready_with_key(i, key)) {
-            return i;
-        }
-    }
-    return -1;
-}
-
-template <typename T>
-static void swap_value(T & a, T & b)
-{
-    T temp = a;
-    a = b;
-    b = temp;
-}
-
-static void swap_tile_slots(int32_t a, int32_t b)
-{
-    if(a == b) {
-        return;
-    }
-
-    swap_value(s_tile_dsc[a], s_tile_dsc[b]);
-    swap_value(s_tile_rgb565[a], s_tile_rgb565[b]);
-    swap_value(s_tile_source[a], s_tile_source[b]);
-    swap_value(s_tile_load_result[a], s_tile_load_result[b]);
-
-    char path_tmp[sizeof(s_tile_paths[0])];
-    memcpy(path_tmp, s_tile_paths[a], sizeof(path_tmp));
-    memcpy(s_tile_paths[a], s_tile_paths[b], sizeof(s_tile_paths[a]));
-    memcpy(s_tile_paths[b], path_tmp, sizeof(s_tile_paths[b]));
-
-    char key_tmp[sizeof(s_tile_keys[0])];
-    memcpy(key_tmp, s_tile_keys[a], sizeof(key_tmp));
-    memcpy(s_tile_keys[a], s_tile_keys[b], sizeof(s_tile_keys[a]));
-    memcpy(s_tile_keys[b], key_tmp, sizeof(s_tile_keys[b]));
-
-    char load_key_tmp[sizeof(s_tile_load_keys[0])];
-    memcpy(load_key_tmp, s_tile_load_keys[a], sizeof(load_key_tmp));
-    memcpy(s_tile_load_keys[a], s_tile_load_keys[b], sizeof(s_tile_load_keys[a]));
-    memcpy(s_tile_load_keys[b], load_key_tmp, sizeof(s_tile_load_keys[b]));
-
-    uint8_t state_tmp = s_tile_load_state[a];
-    s_tile_load_state[a] = s_tile_load_state[b].load();
-    s_tile_load_state[b] = state_tmp;
 }
 
 static bool load_rgb565_tile(const char * path, int32_t idx)
@@ -1011,8 +899,6 @@ void map_ui_set_zoom(uint8_t zoom)
     if(s_zoom != zoom) {
         s_last_motion=millis();
         s_zoom = zoom;
-        s_last_center_x = INT32_MIN;
-        s_last_center_y = INT32_MIN;
         clear_missing_tile_cache();
     }
 }
@@ -1314,8 +1200,8 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
     center_tile_x = LV_CLAMP(0, center_tile_x, max_tile);
     center_tile_y = LV_CLAMP(0, center_tile_y, max_tile);
 
-    int32_t center_px_x = (int32_t)((tile_x_f - floor(tile_x_f)) * TILE_SIZE);
-    int32_t center_px_y = (int32_t)((tile_y_f - floor(tile_y_f)) * TILE_SIZE);
+    int32_t center_px_x = (int32_t)lround((tile_x_f-center_tile_x)*TILE_SIZE);
+    int32_t center_px_y = (int32_t)lround((tile_y_f-center_tile_y)*TILE_SIZE);
 
     if(!online && !gps_valid && s_follow_gps && mounted) {
         char default_path[MAP_SD_TILE_PATH_MAX];
@@ -1344,20 +1230,19 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
         }
     }
 
-    bool center_changed = center_tile_x != s_last_center_x || center_tile_y != s_last_center_y;
-    s_last_center_x = center_tile_x;
-    s_last_center_y = center_tile_y;
+    // A pan changes the entire viewport. Submit it once instead of
+    // separately invalidating overlapping old/new tile rectangles.
+    if(moving && ges_show_type==7) lv_obj_invalidate(s_canvas);
 
     int32_t loaded_this_draw = 0;
     bool more_tiles_pending = false;
-    bool processed_slots[9] = {};
 
     const int order[]={0,-1,1};
     for(int row:order) {
         for(int col:order) {
-            int32_t idx = (row + 1) * 3 + (col + 1);
             int32_t tile_x = center_tile_x + col;
             int32_t tile_y = center_tile_y + row;
+            const int idx=map_grid::slot(tile_x,tile_y);
             int32_t draw_x = MAP_SP_W / 2 - center_px_x + col * TILE_SIZE;
             int32_t draw_y = MAP_SP_H / 2 - center_px_y + row * TILE_SIZE;
 
@@ -1372,11 +1257,21 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                           draw_x+TILE_SIZE>0 && draw_y+TILE_SIZE>0;
             char low_key[28];
             snprintf(low_key,sizeof low_key,"~%.26s",key);
-            if(online && valid && onscreen){
+            // With a modulo grid, overlap retains both its LVGL object
+            // and its decoded pixels. Never show a stale tile at a new key.
+            const char *old=s_tile_keys[idx];
+            bool same=old[0] && (!strcmp(old,key) || !strcmp(old,low_key) ||
+                       (online && old[0]=='@' && !strcmp(old+1,key)));
+            if(!same && old[0]) hide_tile(idx);
+            if(!valid || !onscreen){
+                lv_obj_add_flag(s_tile_img[idx],LV_OBJ_FLAG_HIDDEN);
+                continue;
+            }
+            if(same) lv_obj_remove_flag(s_tile_img[idx],LV_OBJ_FLAG_HIDDEN);
+            if(online){
                 char osm_key[28];
                 snprintf(osm_key,sizeof osm_key,"@%.26s",key);
                 if(!strcmp(s_tile_keys[idx],osm_key)){
-                    processed_slots[idx]=true;
                     continue;
                 }
                 int cache=find_cached_tile(osm_key);
@@ -1384,11 +1279,9 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                     auto state=s_tile_load_state[idx].load();
                     if(state==TILE_LOAD_QUEUED || state==TILE_LOAD_LOADING){
                         more_tiles_pending=true;
-                        processed_slots[idx]=true;
                         continue;
                     }
                     if(restore_tile_cache_to_slot(cache,idx,osm_key)){
-                        processed_slots[idx]=true;
                         continue;
                     }
                 }
@@ -1404,25 +1297,20 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                     strlcpy(candidate,key,sizeof candidate);
                 }
             }
-            if(!valid || !mounted || !onscreen) {
-                lv_obj_add_flag(s_tile_img[idx], LV_OBJ_FLAG_HIDDEN);
-                s_tile_keys[idx][0] = '\0';
-                s_tile_source[idx] = '\0';
-                processed_slots[idx] = true;
+            if(!mounted) {
+                hide_tile(idx);
                 continue;
             }
 
             if(!strcmp(s_tile_keys[idx],low_key)){
-                processed_slots[idx]=true;
                 continue;
             }
-            if(center_changed || strcmp(s_tile_keys[idx], key) != 0) {
+            if(strcmp(s_tile_keys[idx], key) != 0) {
                 bool loaded = false;
 
                 if(s_tile_load_state[idx] == TILE_LOAD_DONE) {
                     const char * loaded_key = s_tile_load_keys[idx];
                     if(s_tile_load_result[idx] && loaded_key[0] != '\0') {
-                        remember_tile_cache_from_slot(idx, loaded_key);
                         bool disk=loaded_key[0]=='@';
                         if((disk && online && !strcmp(loaded_key+1,key)) || !strcmp(loaded_key,key) || !strcmp(loaded_key,low_key)) {
                             if(disk) s_from_disk=true;
@@ -1433,7 +1321,7 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                             s_tile_source[idx] = 'R';
                             lv_obj_remove_flag(s_tile_img[idx], LV_OBJ_FLAG_HIDDEN);
                             loaded = true;
-                        }
+                        }else retire_tile(idx,loaded_key);
                     }
                     else if(loaded_key[0] != '\0') {
                         remember_missing_tile_key(loaded_key);
@@ -1443,7 +1331,6 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                 }
 
                 if(loaded) {
-                    processed_slots[idx] = true;
                     continue;
                 }
 
@@ -1451,47 +1338,26 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                    s_tile_load_state[idx] == TILE_LOAD_LOADING) {
                     lv_obj_add_flag(s_tile_img[idx], LV_OBJ_FLAG_HIDDEN);
                     more_tiles_pending = true;
-                    processed_slots[idx] = true;
-                    continue;
-                }
-
-                int32_t reusable_idx = find_reusable_tile_slot(key, processed_slots);
-                if(reusable_idx >= 0 && reusable_idx != idx) {
-                    swap_tile_slots(idx, reusable_idx);
-                    lv_image_set_src(s_tile_img[idx], &s_tile_dsc[idx]);
-                    lv_obj_remove_flag(s_tile_img[idx], LV_OBJ_FLAG_HIDDEN);
-                    lv_obj_add_flag(s_tile_img[reusable_idx], LV_OBJ_FLAG_HIDDEN);
-                    loaded = true;
-                }
-
-                if(loaded) {
-                    processed_slots[idx] = true;
                     continue;
                 }
 
                 int32_t cache_idx = find_cached_tile(key);
                 if(cache_idx >= 0 && restore_tile_cache_to_slot(cache_idx, idx, key)) {
-                    processed_slots[idx] = true;
                     continue;
                 }
 
                 int low=find_cached_tile(low_key);
                 if(low>=0 && restore_tile_cache_to_slot(low,idx,low_key)){
-                    processed_slots[idx]=true;
                     continue;
                 }
-                lv_obj_add_flag(s_tile_img[idx], LV_OBJ_FLAG_HIDDEN);
-                s_tile_keys[idx][0] = '\0';
-                s_tile_source[idx] = '\0';
+                hide_tile(idx);
 
                 if(is_missing_tile_key(key)) {
-                    processed_slots[idx] = true;
                     continue;
                 }
 
                 if(loaded_this_draw >= MAP_UI_TILE_LOADS_PER_DRAW) {
                     more_tiles_pending = true;
-                    processed_slots[idx] = true;
                     continue;
                 }
 
@@ -1502,11 +1368,9 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                     if(queue_rgb565_tile_load(idx, key, rgb_path)) {
                         loaded_this_draw++;
                         more_tiles_pending = true;
-                        processed_slots[idx] = true;
                         continue;
                     }
                     more_tiles_pending = true;
-                    processed_slots[idx] = true;
                     continue;
                 }
 
@@ -1551,7 +1415,6 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                     remember_missing_tile_key(key);
                 }
             }
-            processed_slots[idx] = true;
         }
     }
 
@@ -1581,12 +1444,13 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                               MAP_UI_USE_RGB565_TILES ? "RGB565" : "JPG");
     }
     else {
-        int visible=0;
-        for(auto *img:s_tile_img) if(!lv_obj_has_flag(img,LV_OBJ_FLAG_HIDDEN)) ++visible;
-        int previews=0;
-        for(auto &key:s_tile_keys) if(key[0]=='~') ++previews;
-        int osm_count=0;
-        for(auto &key:s_tile_keys) if(key[0]=='@') ++osm_count;
+        int visible=0, previews=0, osm_count=0;
+        for(int i=0;i<9;i++){
+            if(lv_obj_has_flag(s_tile_img[i],LV_OBJ_FLAG_HIDDEN)) continue;
+            ++visible;
+            if(s_tile_keys[i][0]=='~') ++previews;
+            if(s_tile_keys[i][0]=='@') ++osm_count;
+        }
         static int last_osm_count=-1;
         if(osm_count!=last_osm_count){
             ESP_LOGI(TAG,"OSM visible=%d total=%d Wi-Fi=%d",osm_count,visible,online);

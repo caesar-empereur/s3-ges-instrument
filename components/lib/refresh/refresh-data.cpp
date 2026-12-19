@@ -401,14 +401,14 @@ extern "C" void ges_show_handler(){
         static uint32_t last_map_update_ms = 0;
         static uint32_t last_map_draw_ms = 0;
         static const uint32_t MAP_UPDATE_INTERVAL_MS = 1000;
-        static const uint32_t MAP_DRAG_DRAW_INTERVAL_MS = 80;
+        static const uint32_t MAP_TILE_POLL_INTERVAL_MS = 32;
         uint32_t now = millis();
         map_ui_set_heading(ges_data_curr.yaw);
         bool periodic_update = now - last_map_update_ms >= MAP_UPDATE_INTERVAL_MS;
         bool pending_redraw = map_ui_has_pending_redraw();
         bool urgent_redraw = map_ui_has_urgent_redraw();
-        bool drag_draw_ready = pending_redraw && now - last_map_draw_ms >= MAP_DRAG_DRAW_INTERVAL_MS;
-        if(screen_changed || periodic_update || urgent_redraw || drag_draw_ready) {
+        bool tile_poll_ready = pending_redraw && now - last_map_draw_ms >= MAP_TILE_POLL_INTERVAL_MS;
+        if(screen_changed || periodic_update || urgent_redraw || tile_poll_ready) {
             last_map_draw_ms = now;
             int64_t ui_start_us = esp_timer_get_time();
             if(screen_changed || periodic_update) {
@@ -450,7 +450,7 @@ extern "C" void ges_show_handler(){
 
             ESP_LOGI(
                 TAG,
-                "MAP PERF fps=%lu.%lu draw=%lu sensor=%llu/%luus ui=%llu/%luus "
+                "MAP PERF loops/s=%lu.%lu draw=%lu sensor=%llu/%luus ui=%llu/%luus "
                 "lvgl=%llu/%luus loop=%llu/%luus flush=%lu pixels=%llu flush=%llu/%luus pending=%d",
                 (unsigned long)(fps_x10 / 10),
                 (unsigned long)(fps_x10 % 10),
