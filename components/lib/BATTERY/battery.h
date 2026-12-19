@@ -16,13 +16,15 @@ typedef enum {
 
 typedef struct {
     battery_state_t state;
-    /* Filtered battery-node voltage used by the percentage calculation. */
+    /* AXP2101 battery terminal voltage. The gauge reports SOC separately. */
     uint16_t voltage_mv;
     /* Latest unfiltered battery-node voltage, matching the former BAT NOW. */
     uint16_t sample_voltage_mv;
     uint8_t percent;
+    bool low_warning;
     bool shutdown_warning;
-    /* External power is not proof of charging. Unknown on the stock PCB. */
+    bool discharging;
+    /* VBUS presence is not proof of charging. */
     bool external_power_known;
     bool external_power_present;
     uint32_t revision;
@@ -31,6 +33,9 @@ typedef struct {
 /* All calls belong to the Arduino/UI loop task. No ADC work during drawing. */
 bool battery_init(void);
 void battery_poll(void);
+bool battery_shutdown_due(void);
+uint32_t battery_power_key_duration_ms(void);
+void battery_shutdown_if_critical(void);
 battery_status_t battery_get_status(void);
 
 #ifdef __cplusplus

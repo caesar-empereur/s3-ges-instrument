@@ -489,6 +489,27 @@ static void stream_slide(int distance){
     xSemaphoreTake(sent,portMAX_DELAY);
 }
 
+void display_power_animation(bool show, uint16_t degrees){
+    static bool resume_direct;
+    static bool active;
+    if(show && !active){
+        resume_direct = direct;
+        if(direct) lvgl_set_external_present(false);
+        active = true;
+    }
+    battery_ui_power_frame(show, degrees);
+    if(!show && active){
+        active = false;
+        if(resume_direct){
+            lvgl_set_external_present(true);
+            if(last_direct_frame) lvgl_present_external_frame(last_direct_frame,480,480,960);
+        } else {
+            lv_obj_invalidate(lv_screen_active());
+            lv_refr_now(NULL);
+        }
+    }
+}
+
 bool page_slide_tick(){
     if(!slide.start) return false;
     const int64_t now=esp_timer_get_time();

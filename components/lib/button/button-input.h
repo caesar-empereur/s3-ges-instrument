@@ -19,6 +19,9 @@ struct Power {
     Contact key;
     bool pending=false, second=false;
     uint32_t pressed=0, released=0;
+    constexpr uint32_t held_ms(uint32_t now) const {
+        return key.down ? now-pressed : 0;
+    }
     constexpr Action sample(bool high, uint32_t now) {
         if(key.update(high,now)) {
             if(key.down) {

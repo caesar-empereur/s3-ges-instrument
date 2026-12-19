@@ -15,6 +15,7 @@ void lvgl_check_touch(void);
 void page_slide_begin(PageSlide direction);
 void page_slide_commit();
 bool page_slide_tick();
+void display_power_animation(bool show, uint16_t degrees);
 #endif
 
 #ifdef __cplusplus

@@ -1,5 +1,6 @@
 #ifndef BUTTON_H
 #define BUTTON_H
+#include <stdint.h>
 
 /*
  * Reverse the up/down actions in the configuration menu.
@@ -14,6 +15,7 @@ extern "C" {
 
 void button_init(void);
 void button_poll(void);
+uint32_t power_held_ms(void);
 
 #ifdef __cplusplus
 }

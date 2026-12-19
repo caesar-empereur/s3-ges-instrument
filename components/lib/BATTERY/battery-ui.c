@@ -20,33 +20,20 @@ uint32_t battery_ui_animation_frame(void)
 
 void battery_ui_draw(lv_layer_t * layer, const battery_status_t * status, int32_t x, int32_t y)
 {
-    if(!BATTERY_ENABLED || config_save_get(CONFIG_SAVE_BATTERY_DISPLAY) != BATTERY_DISPLAY_ON) return;
+    if(!BATTERY_ENABLED) return;
     const bool present = status->state == BATTERY_STATE_PRESENT_ESTIMATED;
     const bool low = present && status->percent < 10;
-    const lv_color_t background = lv_color_hex(low ? 0xFF0000 : 0xFFFFFF);
-    const lv_color_t foreground = lv_color_black();
-    const int32_t body_width = BATTERY_UI_WIDTH;
+    if(!low && config_save_get(CONFIG_SAVE_BATTERY_DISPLAY) != BATTERY_DISPLAY_ON) return;
+    const lv_color_t ink = low ? lv_color_hex(0xFF4545) : lv_color_white();
+    const lv_area_t body = {x, y, x + BATTERY_UI_WIDTH - 1, y + BATTERY_UI_HEIGHT - 1};
     lv_draw_rect_dsc_t rect;
     lv_draw_rect_dsc_init(&rect);
-    rect.bg_opa = LV_OPA_COVER;
-    rect.bg_color = background;
-    rect.radius = 0;
+    rect.radius = LV_RADIUS_CIRCLE;
+    rect.bg_opa = LV_OPA_TRANSP;
     rect.border_width = 2;
-    rect.border_color = background;
-    lv_area_t body = {x, y, x + body_width - 1, y + BATTERY_UI_HEIGHT - 1};
+    rect.border_color = ink;
     lv_draw_rect(layer, &rect, &body);
 
-    const int32_t percent_width = body_width - BATTERY_UI_VOLTAGE_WIDTH;
-    const int32_t voltage_x = x + percent_width;
-    if(status->state == BATTERY_STATE_ABSENT) {
-        lv_draw_line_dsc_t slash;
-        lv_draw_line_dsc_init(&slash);
-        slash.p1.x = x + 9; slash.p1.y = y + BATTERY_UI_HEIGHT - 4;
-        slash.p2.x = x + percent_width - 9; slash.p2.y = y + 3;
-        slash.width = 2;
-        slash.color = foreground;
-        lv_draw_line(layer, &slash);
-    }
     char text[8];
     if(present) snprintf(text, sizeof(text), "%u", (unsigned)status->percent);
     else snprintf(text, sizeof(text), "--");
@@ -55,32 +42,32 @@ void battery_ui_draw(lv_layer_t * layer, const battery_status_t * status, int32_
     label.text = text;
     label.text_local = 1;
     label.font = &lv_font_montserrat_14;
-    label.color = foreground;
     label.align = LV_TEXT_ALIGN_CENTER;
     const int32_t text_y = y + (BATTERY_UI_HEIGHT - lv_font_get_line_height(label.font)) / 2;
-    lv_area_t text_area = {x + 3, text_y, x + percent_width - 4,
-                          text_y + lv_font_get_line_height(label.font) - 1};
-    lv_draw_label(layer, &label, &text_area);
+    const lv_area_t text_area = {x, text_y, body.x2, text_y + lv_font_get_line_height(label.font) - 1};
 
-    char voltage_text[12];
-    if(present) {
-        /* BAT NOW voltage, rounded to two decimal places. */
-        const uint32_t voltage_cv = (status->sample_voltage_mv + 5U) / 10U;
-        snprintf(voltage_text, sizeof(voltage_text), "%u.%02uV",
-                 (unsigned)(voltage_cv / 100U),
-                 (unsigned)(voltage_cv % 100U));
+    // Clip the same capsule and centered glyphs at the charge boundary.
+    // Preserve the caller's clip, including partial LVGL flushes.
+    const lv_area_t saved = layer->_clip_area;
+    const int split = x + 2 + (present ? ((BATTERY_UI_WIDTH - 4) * status->percent + 50) / 100 : 0);
+    if(present && status->percent && saved.x1 < split) {
+        layer->_clip_area.x2 = LV_MIN(saved.x2, split - 1);
+        rect.bg_opa = LV_OPA_COVER;
+        rect.bg_color = ink;
+        rect.border_width = 0;
+        lv_draw_rect(layer, &rect, &body);
+        label.color = lv_color_black();
+        lv_draw_label(layer, &label, &text_area);
     }
-    else {
-        snprintf(voltage_text, sizeof(voltage_text), "--.--V");
+    if(saved.x2 >= split) {
+        layer->_clip_area.x2 = saved.x2;
+        layer->_clip_area.x1 = LV_MAX(saved.x1, split);
+        label.color = ink;
+        lv_draw_label(layer, &label, &text_area);
     }
-    label.text = voltage_text;
-    lv_area_t voltage_text_area = {
-        voltage_x + 2, text_y, x + body_width - 3,
-        text_y + lv_font_get_line_height(label.font) - 1
-    };
-    lv_draw_label(layer, &label, &voltage_text_area);
+    layer->_clip_area = saved;
 
-    if(status->shutdown_warning) {
+    if(status->shutdown_warning || status->low_warning) {
         const int32_t warning_x = (UI_W - BATTERY_UI_SHUTDOWN_WARNING_WIDTH) / 2;
         const int32_t warning_y = (UI_H - BATTERY_UI_SHUTDOWN_WARNING_HEIGHT) / 2;
         lv_draw_rect_dsc_t warning_rect;
@@ -97,8 +84,11 @@ void battery_ui_draw(lv_layer_t * layer, const battery_status_t * status, int32_
         };
         lv_draw_rect(layer, &warning_rect, &warning_area);
 
-        label.text = i18n_get(I18N_BATTERY_SHUTDOWN_SOON);
-        label.font = &app_font_22;
+        char alert[48];
+        snprintf(alert, sizeof(alert), LV_SYMBOL_WARNING "   " LV_SYMBOL_BATTERY_EMPTY "   %u%%",
+                 (unsigned)status->percent);
+        label.text = status->shutdown_warning ? i18n_get(I18N_BATTERY_SHUTDOWN_SOON) : alert;
+        label.font = status->shutdown_warning ? &app_font_22 : &lv_font_montserrat_18;
         label.color = lv_color_white();
         const int32_t warning_text_y = warning_y +
             (BATTERY_UI_SHUTDOWN_WARNING_HEIGHT - lv_font_get_line_height(label.font)) / 2;
@@ -136,7 +126,8 @@ static void overlay_update(lv_timer_t * timer)
     (void)timer;
     if(s_direct_present || s_overlay == NULL) return;
     battery_status_t status = battery_get_status();
-    bool visible = config_save_get(CONFIG_SAVE_BATTERY_DISPLAY) == BATTERY_DISPLAY_ON;
+    bool visible = config_save_get(CONFIG_SAVE_BATTERY_DISPLAY) == BATTERY_DISPLAY_ON ||
+                   (status.state == BATTERY_STATE_PRESENT_ESTIMATED && status.percent < 10);
     if(status.revision != s_last_revision || visible != s_last_visible) {
         // Redraw only pixels occupied by the HUD, including the old
         // warning rectangle when it disappears. The overlay spans the screen.
@@ -146,7 +137,7 @@ static void overlay_update(lv_timer_t * timer)
             lv_area_t icon = {x, y, x + BATTERY_UI_WIDTH - 1, y + BATTERY_UI_HEIGHT - 1};
             lv_obj_invalidate_area(s_overlay, &icon);
         }
-        const bool warning = visible && status.shutdown_warning;
+        const bool warning = status.shutdown_warning || status.low_warning;
         if(warning || s_last_warning) {
             int32_t x = (UI_W - BATTERY_UI_SHUTDOWN_WARNING_WIDTH) / 2;
             int32_t y = (UI_H - BATTERY_UI_SHUTDOWN_WARNING_HEIGHT) / 2;
@@ -184,4 +175,89 @@ void battery_ui_set_direct_present(bool active)
         lv_obj_remove_flag(s_overlay, LV_OBJ_FLAG_HIDDEN);
         lv_obj_invalidate(s_overlay);
     }
+}
+
+// Keep the center clear of the ring and leave 22 px at each screen edge.
+enum { POWER_RADIUS = 218, POWER_WIDTH = 64, POWER_START = 270 };
+static lv_obj_t *power_cover;
+static uint16_t sweep;
+
+static void power_draw(lv_event_t *event)
+{
+    lv_layer_t *layer = lv_event_get_layer(event);
+    const int cx = UI_W / 2, cy = UI_H / 2;
+    const int r = 60;
+    lv_draw_arc_dsc_t arc;
+    lv_draw_arc_dsc_init(&arc);
+    arc.center.x = cx;
+    arc.center.y = cy;
+    arc.radius = POWER_RADIUS;
+    arc.width = POWER_WIDTH;
+    arc.start_angle = 0;
+    arc.end_angle = 360;
+    arc.color = lv_color_hex(0x32201E);
+    lv_draw_arc(layer, &arc);
+    if(sweep) {
+        // Flat ends keep the last gap open until the actual end of the hold.
+        arc.start_angle = POWER_START;
+        arc.end_angle = POWER_START + sweep;
+        arc.rounded = 0;
+        arc.color = lv_color_hex(0xFF481A);
+        lv_draw_arc(layer, &arc);
+    }
+
+    arc.radius = r;
+    arc.width = 11;
+    arc.rounded = 1;
+    arc.start_angle = 308;
+    arc.end_angle = 232;
+    arc.color = lv_color_white();
+    lv_draw_arc(layer, &arc);
+
+    lv_draw_line_dsc_t line;
+    lv_draw_line_dsc_init(&line);
+    line.p1.x = line.p2.x = cx;
+    line.p1.y = cy - r;
+    line.p2.y = cy - r / 6;
+    line.round_start = line.round_end = 1;
+    line.width = arc.width;
+    line.opa = arc.opa;
+    line.color = arc.color;
+    lv_draw_line(layer, &line);
+}
+
+void battery_ui_power_frame(bool show, uint16_t degrees)
+{
+    if(!show) {
+        if(power_cover) lv_obj_delete(power_cover);
+        power_cover = NULL;
+        return;
+    }
+    if(!power_cover) {
+        power_cover = lv_obj_create(lv_layer_sys());
+        lv_obj_remove_style_all(power_cover);
+        lv_obj_set_size(power_cover, UI_W, UI_H);
+        lv_obj_set_style_bg_color(power_cover, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(power_cover, LV_OPA_COVER, 0);
+        lv_obj_add_event_cb(power_cover, power_draw, LV_EVENT_DRAW_MAIN, NULL);
+        lv_obj_invalidate(power_cover);
+    } else if(degrees == sweep) {
+        return;
+    } else if(degrees < sweep || degrees - sweep > 45) {
+        // A new countdown or a long frame stall can span several quadrants.
+        lv_obj_invalidate(power_cover);
+    } else {
+        // Repaint only the advancing sector, including its antialiased edge.
+        lv_area_t dirty;
+        int start = (POWER_START + sweep) % 360;
+        lv_draw_arc_get_area(UI_W/2, UI_H/2, POWER_RADIUS, start,
+                             start + degrees - sweep, POWER_WIDTH, false, &dirty);
+        dirty.x1 -= 3;
+        dirty.y1 -= 3;
+        dirty.x2 += 3;
+        dirty.y2 += 3;
+        lv_obj_invalidate_area(power_cover, &dirty);
+    }
+    sweep = degrees;
+    lv_refr_now(NULL);
 }

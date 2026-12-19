@@ -104,11 +104,44 @@ void setup() {
     track_recorder_init();
     wifi_station_restore();
 }
+// The physical key remains under AXP2101 control. Releasing it before
+// hardware power-off cancels the preview without a software shutdown.
+static bool power_animation_tick() {
+    static bool active, automatic;
+    static uint32_t started;
+    const bool critical = battery_shutdown_due();
+    static uint32_t duration;
+    const uint32_t pressed = power_held_ms();
+    const bool held = pressed >= 800;
+    if(!critical && !held) {
+        if(active) display_power_animation(false, 0);
+        active = automatic = false;
+        return false;
+    }
+    if(!active || critical != automatic) {
+        active = true;
+        started = millis();
+        duration = critical ? 1450 : battery_power_key_duration_ms();
+        if(critical) flight_recorder_stop();
+    }
+    automatic = critical;
+    const uint32_t elapsed = critical ? millis() - started : pressed;
+    const uint16_t degrees = elapsed >= duration ? 360 : elapsed * 360 / duration;
+    display_power_animation(true, degrees);
+    if(critical && elapsed >= duration && (!flight_recorder_status().stopping || elapsed >= 2450)) {
+        battery_shutdown_if_critical();
+        delay(100);
+    }
+    delay(24);
+    return true;
+}
+
 void loop() {
     gps_poll();
     battery_poll();
     // Keep the snapshots stable. The key sampler continues queuing presses.
     if(page_slide_tick()) return;
+    if(power_animation_tick()) return;
     button_poll();
     lvgl_check_touch();
 }

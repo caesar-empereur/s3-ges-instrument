@@ -190,6 +190,9 @@ void button_init(void)
 
 #elif ACTIVE_SCREEN_TYPE == SCREEN_TYPE_WAVESHARE_S3
 #include "button-input.h"
+#include <atomic>
+static std::atomic<uint32_t> held_ms{0};
+uint32_t power_held_ms(void) { return held_ms.load(); }
 #include "driver/gpio.h"
 #include "../lvgl/lvgl-display-init.h"
 
@@ -209,6 +212,7 @@ static void sample_buttons(void*) {
         bool high=gpio_get_level(PIN_BUTTON_POWER);
         if(!armed && !high) armed=true;
         Action action=armed ? power.sample(high,now) : Action::none;
+        held_ms.store(power.held_ms(now));
         if(action!=Action::none) xQueueSend(actions,&action,0);
         if(boot.update(!gpio_get_level(PIN_BUTTON_BOOT),now) && boot.down) {
             action=Action::left;
