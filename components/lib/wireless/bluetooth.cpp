@@ -3,9 +3,12 @@
 #include "esp32-hal-bt-mem.h"
 #include "wifi-station.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "nvs.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
+#include "elm.h"
 #include "host/util/util.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
@@ -16,6 +19,36 @@ namespace {
 RadioState state;
 std::atomic<bool> enabled{false}, synced{false};
 std::atomic<uint16_t> handle{BLE_HS_CONN_HANDLE_NONE};
+// The host and the radio worker share these two records under state.edit().
+struct Peer {
+    char name[40];
+    uint8_t address[7]; // 6 bytes plus BLE address type
+};
+Peer selected{},verified{};
+// Only the radio worker touches the saved profile and retry timers.
+Peer saved{};
+bool retry=false;
+uint32_t due=0,delaySeconds=2;
+bool isElm(const char *label){
+    return strcasestr(label,"OBD") || strcasestr(label,"ELM");
+}
+Peer peerOf(const radio_device_t &device){
+    Peer p{};
+    strlcpy(p.name,device.name,sizeof p.name);
+    memcpy(p.address,device.address,sizeof p.address);
+    return p;
+}
+bool persist(const Peer &p){
+    nvs_handle_t h;
+    esp_err_t rc=nvs_open("obd_ble",NVS_READWRITE,&h);
+    if(rc==ESP_OK){
+        rc=nvs_set_blob(h,"peer_v1",&p,sizeof p);
+        if(rc==ESP_OK) rc=nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI("wireless","save OBD %s: %s",p.name,esp_err_to_name(rc));
+    return rc==ESP_OK;
+}
 uint8_t own;
 constexpr char name[]="S3-Instrument";
 int event(ble_gap_event *,void *);
@@ -27,7 +60,7 @@ void address(char *dst,size_t len,const uint8_t *a){
     snprintf(dst,len,"%02X:%02X:%02X:%02X:%02X:%02X",a[5],a[4],a[3],a[2],a[1],a[0]);
 }
 void advertise(){
-    if(!enabled || !synced || handle!=BLE_HS_CONN_HANDLE_NONE || ble_gap_disc_active()) return;
+    if(!enabled || !synced || handle!=BLE_HS_CONN_HANDLE_NONE || ble_gap_disc_active() || ble_gap_conn_active()) return;
     ble_hs_adv_fields fields{};
     fields.flags=BLE_HS_ADV_F_DISC_GEN|BLE_HS_ADV_F_BREDR_UNSUP;
     fields.name=(uint8_t*)name;
@@ -43,6 +76,23 @@ void advertise(){
     }
     state.edit([](auto &s){s.status=I18N_RAD_ADV;s.busy=false;});
     ESP_LOGI("wireless","BLE advertising %s",name);
+}
+// A scan response can be missed. Ask an unnamed peripheral for its GAP
+// Device Name before giving up on identifying it as an ELM adapter.
+int deviceName(uint16_t c,const ble_gatt_error *err,ble_gatt_attr *attr,void *){
+    if(c!=handle || err->status || !attr) return 0;
+    char label[40]{};
+    uint16_t len=0;
+    if(ble_hs_mbuf_to_flat(attr->om,label,sizeof label-1,&len) || !len) return 0;
+    bool startElm=false;
+    state.edit([&](auto &s){
+        if(!s.connected || !selected.name[0] || strcmp(s.peer,"BLE")) return;
+        strlcpy(selected.name,label,sizeof selected.name);
+        strlcpy(s.peer,label,sizeof s.peer);
+        startElm=isElm(label);
+    });
+    if(startElm) elm_start(c);
+    return 0;
 }
 int event(ble_gap_event *e,void *){
     switch(e->type){
@@ -82,16 +132,37 @@ int event(ble_gap_event *e,void *){
         if(!enabled){ble_gap_terminate(handle,BLE_ERR_REM_USER_CONN_TERM);break;}
         ble_gap_conn_desc desc{};
         ble_gap_conn_find(handle,&desc);
+        bool central=desc.role==BLE_GAP_ROLE_MASTER;
+        Peer peer{};
+        bool unnamed=false;
         state.edit([&](auto &s){
+            if(central) peer=selected;
             s.connected=true;s.busy=false;s.status=I18N_RAD_ONLINE;
-            address(s.peer,sizeof s.peer,desc.peer_ota_addr.val);
+            address(s.mac,sizeof s.mac,desc.peer_ota_addr.val);
+            unnamed=!peer.name[0] || !strcmp(peer.name,s.mac);
+            strlcpy(s.peer,unnamed?"BLE":peer.name,sizeof s.peer);
         });
-        ESP_LOGI("wireless","BLE connected");
+        ESP_LOGI("wireless","BLE connected %s",peer.name);
+        if(central && !peer.name[0]) ble_gap_terminate(handle,BLE_ERR_REM_USER_CONN_TERM);
+        else if(central && unnamed){
+            static const ble_uuid16_t device=BLE_UUID16_INIT(0x2a00);
+            ble_gattc_read_by_uuid(handle,1,65535,&device.u,deviceName,nullptr);
+        }
+        else if(central && isElm(peer.name)) elm_start(handle);
         break;
     }
+    case BLE_GAP_EVENT_NOTIFY_RX:
+        elm_receive(e);
+        break;
     case BLE_GAP_EVENT_DISCONNECT:
+        elm_stop();
         handle=BLE_HS_CONN_HANDLE_NONE;
-        state.edit([](auto &s){s.connected=s.busy=false;s.peer[0]=0;s.status=s.enabled?I18N_RAD_READY:I18N_RAD_OFF;});
+        state.edit([](auto &s){
+            selected={};
+            s.connected=s.busy=false;s.peer[0]=s.mac[0]=0;
+            s.status=s.enabled?I18N_RAD_READY:I18N_RAD_OFF;
+        });
+        ESP_LOGI("wireless","BLE disconnected reason=%d",e->disconnect.reason);
         advertise();
         break;
     default:break;
@@ -109,6 +180,26 @@ void sync_host(){
     ESP_LOGI("wireless","BLE local %s",local);
     synced=true;
     advertise();
+}
+void connectPeer(const Peer &p,bool automatic){
+    if(ble_gap_adv_active()) ble_gap_adv_stop();
+    state.edit([&](auto &s){
+        selected=p;
+        strlcpy(s.peer,p.name,sizeof s.peer);
+        s.busy=true;s.status=I18N_RAD_WAIT;
+    });
+    ble_addr_t addr{};
+    memcpy(addr.val,p.address,6);
+    addr.type=p.address[6];
+    // OBD sends short request/response pairs. Ask for 15–25 ms intervals.
+    ble_gap_conn_params fast{};
+    fast.scan_itvl=fast.scan_window=BLE_GAP_SCAN_FAST_WINDOW;
+    fast.itvl_min=12;
+    fast.itvl_max=20;
+    fast.supervision_timeout=256;
+    ESP_LOGI("wireless","BLE %s %s",automatic?"reconnect":"join",p.name);
+    int rc=ble_gap_connect(own,&addr,automatic?4000:12000,isElm(p.name)?&fast:nullptr,event,nullptr);
+    if(rc){advertise();failed(rc);}
 }
 void host(void *){nimble_port_run();nimble_port_freertos_deinit();}
 int read_model(uint16_t,uint16_t,ble_gatt_access_ctxt *ctx,void *){
@@ -139,9 +230,54 @@ int start(){
 }
 }
 void ble_snapshot(radio_state_t *out){state.read(out);}
+void ble_restore(){
+    nvs_handle_t h;
+    if(nvs_open("obd_ble",NVS_READONLY,&h)!=ESP_OK) return;
+    Peer p{};
+    size_t size=sizeof p;
+    esp_err_t rc=nvs_get_blob(h,"peer_v1",&p,&size);
+    nvs_close(h);
+    if(rc!=ESP_OK || size!=sizeof p || p.name[39] || !isElm(p.name) || p.address[6]>3) return;
+    radio_device_t d{};
+    strlcpy(d.name,p.name,sizeof d.name);
+    memcpy(d.address,p.address,sizeof d.address);
+    if(!radio_submit(true,RADIO_ENABLE,&d,nullptr)) ESP_LOGW("wireless","OBD restore enqueue failed");
+}
+void ble_obd_verified(){
+    state.edit([](auto &s){if(s.connected && isElm(selected.name)) verified=selected;});
+}
+static void remember(const Peer &p){
+    static bool unsaved=false;
+    if(unsaved || memcmp(&saved,&p,sizeof p)) unsaved=!persist(p);
+    saved=p;
+}
+void ble_tick(){
+    if(!enabled || !synced) return;
+    Peer p{};
+    state.edit([&](auto &){p=verified;verified={};});
+    if(p.name[0]){
+        remember(p);
+        retry=true;
+        delaySeconds=2;
+        ESP_LOGI("wireless","OBD data verified: %s",p.name);
+    }
+    if(!retry) return;
+    uint32_t now=esp_timer_get_time()/1000;
+    if(handle!=BLE_HS_CONN_HANDLE_NONE){due=now+2000;return;}
+    if(ble_gap_disc_active() || ble_gap_conn_active()) return;
+    if(due && int32_t(now-due)<0) return;
+    connectPeer(saved,true);
+    // Allow four seconds for the attempt, then back off when out of range.
+    due=now+4000+delaySeconds*1000;
+    delaySeconds=delaySeconds<15?delaySeconds*2:30;
+}
 void ble_command(radio_op_t op,const radio_device_t &device){
     static bool initialized=false;
     if(op==RADIO_DISABLE || op==RADIO_DROP){
+        retry=false;
+        Peer pending{};
+        state.edit([&](auto &){pending=verified;selected={};verified={};});
+        if(pending.name[0]) remember(pending);
         if(op==RADIO_DISABLE) enabled=false;
         if(synced){
             if(ble_gap_disc_active()) ble_gap_disc_cancel();
@@ -157,6 +293,13 @@ void ble_command(radio_op_t op,const radio_device_t &device){
         return;
     }
     if(op==RADIO_ENABLE){
+        if(isElm(device.name)){
+            saved=peerOf(device);
+            retry=true;
+            due=0;
+            delaySeconds=2;
+        }
+        if(enabled) return;
         enabled=true;
         state.edit([](auto &s){s.enabled=s.busy=true;s.status=I18N_RAD_START;});
         if(!initialized){
@@ -167,19 +310,19 @@ void ble_command(radio_op_t op,const radio_device_t &device){
         return;
     }
     if(!synced || !enabled || handle!=BLE_HS_CONN_HANDLE_NONE) return;
-    if(ble_gap_adv_active()) ble_gap_adv_stop();
-    int rc;
+    // A manual scan or join always takes precedence over a scheduled retry.
+    retry=false;
+    if(ble_gap_conn_active()){
+        ble_gap_conn_cancel();
+    }
     if(op==RADIO_SCAN){
+        if(ble_gap_adv_active()) ble_gap_adv_stop();
         state.edit([](auto &s){s.count=0;s.busy=true;s.status=I18N_RAD_SEARCH;});
         ble_gap_disc_params p{};
         p.filter_duplicates=1;
-        rc=ble_gap_disc(own,4000,&p,event,nullptr);
+        int rc=ble_gap_disc(own,4000,&p,event,nullptr);
+        if(rc){advertise();failed(rc);}
     }else{
-        state.edit([](auto &s){s.busy=true;s.status=I18N_RAD_WAIT;});
-        ble_addr_t addr{};
-        memcpy(addr.val,device.address,6);
-        addr.type=device.address[6];
-        rc=ble_gap_connect(own,&addr,12000,nullptr,event,nullptr);
+        connectPeer(peerOf(device),false);
     }
-    if(rc){advertise();failed(rc);}
 }

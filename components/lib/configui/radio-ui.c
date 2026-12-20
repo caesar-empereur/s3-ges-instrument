@@ -131,8 +131,13 @@ static void overview(void){
         lv_obj_set_style_text_font(peer,&app_font_28,0);
         lv_label_set_long_mode(peer,LV_LABEL_LONG_MODE_WRAP);
         lv_obj_set_height(peer,92);
-        lv_obj_t *address=text(root,ble?"S3-Instrument":view.ip,16,260,448,0xA6DDF4);
+        lv_obj_t *address=text(root,ble?view.mac:view.ip,16,260,448,0xA6DDF4);
         lv_obj_set_style_text_font(address,&app_font_28,0);
+        button(root,T(RAD_DROP),112,350,256,65,0x923853,action,RADIO_DROP);
+        return;
+    }
+    if(ble && view.status==I18N_RAD_WAIT){
+        text(root,view.peer,16,162,448,0xFFFFFF);
         button(root,T(RAD_DROP),112,350,256,65,0x923853,action,RADIO_DROP);
         return;
     }

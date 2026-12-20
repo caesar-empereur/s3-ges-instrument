@@ -1,6 +1,7 @@
 #include "wifi-station.h"
 #include "bluetooth.h"
 #include "esp_wifi.h"
+#include "esp_sntp.h"
 #include "nvs.h"
 #include "esp_netif.h"
 #include "esp_event.h"
@@ -66,6 +67,12 @@ void store_profile(){
 void wifi_event(void *, esp_event_base_t base, int32_t id, void *arg) {
     if(base==IP_EVENT && id==IP_EVENT_STA_GOT_IP) {
         auto *e=(ip_event_got_ip_t *)arg;
+        // The dashboard clock also needs time before the map is opened.
+        if(!esp_sntp_enabled()){
+            esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
+            esp_sntp_setservername(0,"ntp.aliyun.com");
+            esp_sntp_init();
+        }
         deadline=0;
         wifi.edit([&](auto &s){
             if(!s.enabled || !s.peer[0]) return;
@@ -220,6 +227,7 @@ void worker(void *) {
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                      (unsigned)uxTaskGetStackHighWaterMark(nullptr));
         }
+        ble_tick();
         auto end=deadline.load();
         if(end && (int32_t)(radio_ms()-end)>0 && deadline.compare_exchange_strong(end,0)){
             esp_wifi_disconnect();

@@ -5,7 +5,6 @@
 #include "esp_http_client.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_sntp.h"
 #include "esp_timer.h"
 #include "freertos/idf_additions.h"
 #include <png.h>
@@ -137,13 +136,7 @@ struct Lane {
 };
 Lane lanes[2];
 bool clock_ready(){
-    if(time(nullptr)>1735689600) return true;
-    if(!esp_sntp_enabled()){
-        esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
-        esp_sntp_setservername(0,"ntp.aliyun.com");
-        esp_sntp_init();
-    }
-    return false;
+    return time(nullptr)>1735689600;
 }
 // Header values from removable media are untrusted.
 static bool valid_field(const char *s,size_t size){

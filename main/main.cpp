@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <esp_heap_caps.h>
 #include "wireless/wifi-station.h"
+#include "wireless/bluetooth.h"
 #include <lvgl.h>
 #include "gyro/qmi.h"
 #include "gps/zhongkewei-gps.h"
@@ -100,9 +101,11 @@ void setup() {
     system_up_ui_lvgl();
     show_gesture();
     button_init();
-    gps_start();
+    // Keep GPIO19/20 available for native USB Serial/JTAG during OBD testing.
+    // gps_start();
     track_recorder_init();
     wifi_station_restore();
+    ble_restore();
 }
 // The physical key remains under AXP2101 control. Releasing it before
 // hardware power-off cancels the preview without a software shutdown.
@@ -137,7 +140,7 @@ static bool power_animation_tick() {
 }
 
 void loop() {
-    gps_poll();
+    // gps_poll();
     battery_poll();
     // Keep the snapshots stable. The key sampler continues queuing presses.
     if(page_slide_tick()) return;

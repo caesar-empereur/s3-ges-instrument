@@ -15,7 +15,7 @@ typedef struct {
 typedef struct {
     i18n_text_id_t status;
     bool enabled, busy, connected;
-    char peer[40], ip[20];
+    char peer[40], ip[20], mac[18];
     int count;
     radio_device_t list[RADIO_MAX];
 } radio_state_t;

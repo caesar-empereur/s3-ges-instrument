@@ -1,0 +1,90 @@
+#pragma once
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+
+namespace obd {
+enum Metric { Speed, Rpm, Coolant, Volts, Fuel, Oil, Rate, Lambda, Map, Baro, Codes, Count };
+struct Sample {
+    float value[Count]{};
+    uint32_t stamp[Count]{};
+    float trip=0, bootTrip=0, accel=NAN, brake=NAN;
+    uint32_t driving=0, received=0;
+    bool online=false;
+    float get(Metric i,uint32_t now) const {
+        return online && stamp[i] && now-stamp[i] <= (i<=Rpm ? 3500u : 30000u) ? value[i] : NAN;
+    }
+};
+Sample snapshot();
+
+// Only commit complete, matching Mode 01 lines. ELM echoes and prompts may
+// arrive in different BLE notifications, or several ECUs may reply together.
+struct Decoder {
+    Sample data;
+    uint32_t accelerating=0, braking=0;
+    void speed(float v,uint32_t now){
+        const float old=data.get(Speed,now);
+        uint32_t dt=now-data.stamp[Speed];
+        if(!std::isfinite(old) || dt>2500){ accelerating=braking=0; return; }
+        float km=(v+old)*dt/7200000.f;
+        data.trip+=km;
+        data.bootTrip+=km;
+        if(v>0 && old>0) data.driving+=dt;
+        if(old==0 && v>0) accelerating=data.stamp[Speed];
+        if(v==0 || (accelerating && now-accelerating>120000)) accelerating=0;
+        if(accelerating && v>=100){
+            data.accel=(now-accelerating)/1000.f;
+            accelerating=0;
+        }
+        if(old>=100 && v<100) braking=data.stamp[Speed];
+        if(v>old || (braking && now-braking>60000)) braking=0;
+        if(braking && v==0){ data.brake=(now-braking)/1000.f; braking=0; }
+    }
+    bool parse(const char *cmd,const char *reply,uint32_t now){
+        for(const char *p=reply; *p; ){
+            char s[96]={};
+            size_t n=0;
+            while(*p && *p!='\r' && *p!='\n' && *p!='>'){
+                if(*p!=' ' && n<sizeof(s)-1) s[n++]=*p;
+                ++p;
+            }
+            if(*p) ++p;
+            Metric m;
+            float v;
+            if(!strcmp(cmd,"ATRV")){
+                char *end;
+                v=strtof(s,&end);
+                if(end==s || strcmp(end,"V") || !(v>=0 && v<=60)) continue;
+                m=Volts;
+            }else{
+                if(n<6 || strncmp(s,"41",2) || strncmp(s+2,cmd+2,2) ||
+                   strspn(s,"0123456789ABCDEF")!=n || n%2) continue;
+                unsigned pid,a,b=0;
+                int bytes=sscanf(s+2,"%2x%2x%2x",&pid,&a,&b);
+                if(bytes<2 || ((pid==12 || pid==0x44 || pid==0x5e) && bytes<3)) continue;
+                unsigned ab=256*a+b;
+                switch(pid){
+                    case 0x0D:m=Speed;v=a;speed(v,now);break;
+                    case 0x0C:m=Rpm;v=ab/4.f;break;
+                    case 0x05:m=Coolant;v=(int)a-40;break;
+                    case 0x2F:m=Fuel;v=a*100.f/255;break;
+                    case 0x5C:m=Oil;v=(int)a-40;break;
+                    case 0x5E:m=Rate;v=ab*.05f;break;
+                    case 0x44:m=Lambda;v=ab/32768.f;break;
+                    case 0x0B:m=Map;v=a;break;
+                    case 0x33:m=Baro;v=a;break;
+                    case 0x01:if(n<12)continue;m=Codes;v=a&127;break;
+                    default:continue;
+                }
+            }
+            data.value[m]=v;
+            data.stamp[m]=now;
+            ++data.received;
+            return true;
+        }
+        return false;
+    }
+};
+}

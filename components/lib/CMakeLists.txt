@@ -24,7 +24,8 @@ idf_component_register(
     "gesture/attitude-alarm.c"
     "gesture/gesture-fps.c"
     "gesture/horizon-draw-lvgl.c"
-    "speed/speed-ui.c"
+    "speed/speed-ui.cpp"
+    "wireless/elm.cpp"
     "gps/zhongkewei-gps.cpp"
     "gps/gps-ui-lvgl.cpp"
     "gps/track-recorder.cpp"
@@ -50,6 +51,7 @@ idf_component_register(
 
     "gyro/qmi.cpp"
     INCLUDE_DIRS "."
+    EMBED_FILES "speed/dash.bin"
     REQUIRES waveshare__esp32_s3_touch_amoled_2_16 esp_lcd_touch 
 	arduino-esp32 
 	lvgl

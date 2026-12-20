@@ -35,6 +35,7 @@ void lvgl_clear_and_refresh_screen(void);
 #include "../gps/gps-ui-lvgl.h"
 #include "../gps/track-recorder.h"
 #include "../speed/speed-ui.h"
+#include "../speed/obd.h"
 #include "../map/map-ui.h"
 #include "../lvgl/lvgl-display-init.h"
 #include "../lvgl/fps-monitor.h"
@@ -81,6 +82,7 @@ static const int gfx_pages[] = {
     5,
 #endif
     6,
+    9, 10, 11, 12,
 #if !REFRESH_LAYOUT_RECTANGLE
     7,
 #endif
@@ -175,7 +177,7 @@ static void print_and_reset_speed_perf(float speed)
 
     ESP_LOGI(
         TAG,
-        "SPEED PERF fps=%lu speed=%.1f sensor=%llu/%luus ui=%llu/%luus "
+        "SPEED PERF loops=%lu speed=%.1f sensor=%llu/%luus ui=%llu/%luus "
         "lvgl=%llu/%luus loop=%llu/%luus flush=%lu pixels=%llu flush=%llu/%luus\n",
         (unsigned long)speed_perf.count,
         speed,
@@ -231,8 +233,11 @@ static ges_data_t get_attitude_display_data(void)
     return data;
 }
 
+static bool dashboard(int page){ return page==6 || (page>=9 && page<=12); }
 static float get_speedometer_speed(void)
 {
+    float speed=obd::snapshot().get(obd::Speed,esp_timer_get_time()/1000);
+    if(isfinite(speed)) return speed;
     return gps_data_ref.speed_valid ? gps_data_ref.speed_mps * 3.6f : -1.f;
 }
 
@@ -256,8 +261,12 @@ static void get_gfx_page_size(int screen_type, int32_t * width, int32_t * height
     else if(screen_type == 5) {
         page = gps_ui_lvgl_get_canvas();
     }
-    else if(screen_type == 6) {
-        page = speed_ui_get_canvas();
+    // The dashboard occupies the entire screen. A newly created LVGL
+    // canvas does not have its final layout size until the first refresh.
+    else if(dashboard(screen_type)) {
+        *width=480;
+        *height=480;
+        return;
     }
 
     if(page != NULL) {
@@ -299,8 +308,8 @@ static void draw_gfx_screen_at(int screen_type, int32_t x, int32_t y)
         gps_data_ref.mpu_temperature_c=qmi.connected ? qmi.temperature_c : NAN;
         gps_ui_draw_at(gps_data_ref,x,y);
     }
-    else if(screen_type == 6){
-        speed_ui_draw_at(get_speedometer_speed(), x, y);
+    else if(dashboard(screen_type)){
+        speed_ui_draw_at(screen_type,get_speedometer_speed(), x, y);
     }
     else if(screen_type == 7){
         
@@ -399,10 +408,10 @@ extern "C" void ges_show_handler(){
     }
 #endif
 
-    if(ges_show_type == 6){
+    if(dashboard(ges_show_type)){
         // 正方形屏幕的速度表页面：持续刷新速度表，并记录各阶段耗时。
         if(screen_changed){
-            ESP_LOGI(TAG, "Entered speed screen");
+            ESP_LOGI(TAG, "Entered dashboard %d",ges_show_type);
             draw_current_gfx_screen();
             lvgl_clear_and_refresh_screen();
             gfx_screen_updated = true;
@@ -417,7 +426,7 @@ extern "C" void ges_show_handler(){
 
         float speed = get_speedometer_speed();
         int64_t ui_start_us = esp_timer_get_time();
-        speed_ui_draw_at(speed, 0, 0);
+        speed_ui_draw_at(ges_show_type,speed, 0, 0);
         uint32_t ui_us = (uint32_t)(esp_timer_get_time() - ui_start_us);
 
         int64_t lvgl_start_us = esp_timer_get_time();
@@ -510,7 +519,7 @@ extern "C" void ges_show_handler(){
     }
     else if(ges_show_type){
         // 其他普通 GFX 页面只在需要时重画一次，之后交给 LVGL 正常刷新。
-        if(rendered_screen_type == 6) {
+        if(dashboard(rendered_screen_type)) {
             ESP_LOGI(TAG, "Left speed screen, current GFX screen=%d", ges_show_type);
         }
         int64_t ui_start_us = esp_timer_get_time();
@@ -548,7 +557,7 @@ extern "C" void ges_show_handler(){
     }
     else{
         // ges_show_type == 0 表示回到配置菜单等普通 LVGL 界面。
-        if(rendered_screen_type == 6) {
+        if(dashboard(rendered_screen_type)) {
             ESP_LOGI(TAG, "Left speed screen, returned to LVGL");
         }
         // 菜单页也记录 LVGL 耗时，fps 日志里的 loop 行可以看到渲染 + 送屏各占多少。
@@ -563,7 +572,7 @@ extern "C" void ges_show_handler(){
 
 extern "C" void update_gfx_screen(){
     // 外部通知普通页面需要重画。速度表和地图有自己的动态刷新逻辑，不依赖这个标记。
-    if(ges_show_type != 6 && ges_show_type != 7) {
+    if(!dashboard(ges_show_type) && ges_show_type != 7) {
         gfx_screen_updated = false;
     }
 }
