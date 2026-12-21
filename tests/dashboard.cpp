@@ -1,6 +1,7 @@
 #include "../components/lib/speed/dashboard.h"
+#include "../components/lib/speed/theme.h"
 #include <cassert>
-static uint8_t assets[3614011];
+static uint8_t assets[3750204];
 static uint16_t frame[480*480];
 static uint16_t incremental[480*480];
 static bool damaged[480*480];
@@ -11,7 +12,87 @@ static void mark(int x,int y,int right,int bottom){
 int main(){
     FILE *src=fopen("components/lib/speed/dash.bin","rb");
     assert(src && fread(assets,1,sizeof assets,src)==sizeof assets);
+    assert(fgetc(src)==EOF);
     fclose(src);
+    assert(dashboard::captions(assets)+7*dashboard::captionBytes==assets+sizeof assets);
+    const auto *digits=assets+dashboard::bytes*7;
+    for(int glyph=0;glyph<11;glyph++) for(int y=0;y<160;y++) for(int x=0;x<96;x++){
+        if(digits[(glyph*160+y)*96+x]>>3)
+            assert(x>=8 && x<88 && y>=10 && y<124);
+    }
+    // Check every packed slice, including the pixels skipped by the fast path.
+    const auto *offsets=assets+dashboard::bytes*7+dashboard::masks;
+    const auto *points=offsets+1081*4;
+    uint32_t start=0;
+    for(int slice=0;slice<1080;slice++){
+        uint32_t end;
+        memcpy(&end,offsets+(slice+1)*4,4);
+        assert(end>start && end%3==0 && points+end<=dashboard::captions(assets));
+        int left=480,right=-1,top=480,bottom=-1;
+        for(auto j=start;j<end;j+=3){
+            unsigned packed=points[j]|points[j+1]<<8|points[j+2]<<16;
+            int p=packed&0x3ffff;
+            assert(p<480*480);
+            for(int dial=0;dial<4;dial++){
+                uint16_t pixel;
+                memcpy(&pixel,assets+dashboard::bytes*dial+p*2,2);
+                assert(bool(packed&(1u<<(19+dial)))==(pixel==dashboard::color(0x383c40)));
+            }
+            if(packed&(1u<<23)){
+                left=std::min(left,p%480);right=std::max(right,p%480);
+                top=std::min(top,p/480);bottom=std::max(bottom,p/480);
+            }
+        }
+        for(auto j=start;j<end;j+=3){
+            int p=(points[j]|points[j+1]<<8|points[j+2]<<16)&0x3ffff;
+            assert(left<=p%480 && p%480<=right && top<=p/480 && p/480<=bottom);
+        }
+        start=end;
+    }
+    dashboard::Themes t;
+    using dashboard::Choice;
+    for(int page:{6,9,10}){
+        assert(t.value(page)==0);
+        assert(t.touch(page,240,81,0,90)==Choice::none);
+        assert(t.touch(page,240,20,80,70)==Choice::none);
+        t.apply(page,t.touch(page,240,20,0,90));
+        assert(t.caption()==(page==6?0:page==9?1:4));
+        assert(t.touch(page,240,20,100,0)==Choice::consume);
+        t.apply(page,t.touch(page,120,240,0,0));
+        assert(t.value(page)==2);
+        t.apply(page,t.touch(page,50,90,0,0));
+        assert(t.value(page)==0 && t.current<0);
+        t.apply(page,Choice::open);
+        t.apply(page,t.touch(page,350,240,0,0));
+        assert(t.caption()==(page==10?5:2));
+        t.apply(page,t.touch(page,240,240,0,0));
+        assert(t.value(page)==1 && t.current<0);
+        t.apply(page,Choice::open);
+        t.apply(page,t.touch(page,240,240,0,80));
+        assert(t.value(page)==2);
+        t.apply(page,Choice::cancel);
+        assert(t.value(page)==1);
+    }
+    assert(t.touch(11,240,20,0,100)==Choice::none);
+    assert(dashboard::zones[1]==0xffe600);
+    auto road=dashboard::compose(4,0,{},200,0);
+    for(int theme:{0,1,2}){
+        road.theme=theme;
+        dashboard::render(frame,assets,road);
+        // The sky just above KM/H should be dim; keep the horizon bright.
+        auto sky=frame[250*480+160], glow=frame[338*480+160];
+        for(int x:{72,408}){
+            auto bg=frame[438*480+x];
+            assert((bg>>11)<=6 && ((bg>>5)&63)<=12 && (bg&31)<=6);
+        }
+        // No label or bright glow underneath the top-right battery overlay.
+        for(int y=9;y<=31;y++) for(int x=394;x<445;x++)
+            assert(frame[y*480+x]==frame[0]);
+        if(theme==1){
+            assert((glow&31)==((glow>>6)&31) && (glow&31)>20);
+            assert((sky&31)<=3);
+        }else assert((sky>>11)<=3 && (glow>>11)>20);
+    }
     obd::Sample s;
     s.online=true;
     float v[]={129,4124,92,14.6,80,98,7.6,1,156,101,0};
@@ -19,8 +100,9 @@ int main(){
     s.driving=4530000; s.trip=123.45; s.bootTrip=234.56; s.accel=8.3; s.brake=4.2;
     auto out=fopen("build/dashboard/preview.raw","wb");
     assert(out);
-    for(int i:{0,3,4,5,6,1,2}){
-        auto f=dashboard::compose(i,129,s,200,1735721700);
+    for(int k=0;k<7;k++){
+        auto f=dashboard::compose(k<3?0:k==3?3:4,194,s,200,1735721700);
+        f.theme=k<3?k:k==3?0:k-4;
         dashboard::render(frame,assets,f);
         fwrite(frame,1,sizeof frame,out);
     }
@@ -41,17 +123,50 @@ int main(){
     assert(!(dashboard::compose(6,129,s,200,0).alarm&256));
     for(int index:{0,1,2,3}){
         auto dial=dashboard::compose(index,0,s,200,0);
+        for(int theme:{0,1,2}){
+            dial.theme=theme;
+            dial.needle=0;
+            dashboard::render(frame,assets,dial);
+            for(int d:{224,226,314,316}){
+                unsigned ink=theme==0?(index==3?dashboard::CYAN:0xffdf00):
+                             theme==1?dashboard::zones[(d-135)/90]:0xb8bcbf;
+                double a=d*3.141592653589793/180;
+                for(int r:{154,233}){
+                    int p=int(240+r*sin(a))*480+int(240+r*cos(a));
+                    assert(frame[p]==dashboard::color(ink));
+                }
+            }
+        }
         for(int degrees:{169,260,332,381}){
             double a=degrees*3.141592653589793/180;
             int p=int(240+196*sin(a))*480+int(240+196*cos(a));
-            unsigned expected=degrees<225?dashboard::CYAN:
-                degrees<315?dashboard::ORANGE:dashboard::RED;
-            dial.needle=0;
-            dashboard::render(frame,assets,dial);
-            assert(frame[p]!=dashboard::color(expected));
-            dial.needle=1080;
-            dashboard::render(frame,assets,dial);
-            assert(frame[p]==dashboard::color(expected));
+            for(int theme:{0,1,2}){
+                dial.theme=theme;
+                dial.needle=0;
+                dashboard::render(frame,assets,dial);
+                if(theme!=2){
+                    auto base=frame[p];
+                    assert(base==dashboard::color(0x383c40));
+                    dial.needle=(degrees-135)*4+14;
+                    dashboard::render(frame,assets,dial);
+                    auto bright=frame[p];
+                    assert(bright==dashboard::color(0xff4818));
+                    dashboard::render(frame,assets,dial,&dial);
+                    assert(frame[p]==bright);
+                    if(degrees==381) continue; // Less than 45 degrees remain.
+                    dial.needle+=90;
+                    dashboard::render(frame,assets,dial);
+                    assert(base<frame[p] && frame[p]<bright);
+                    dial.needle+=90;
+                    dashboard::render(frame,assets,dial);
+                    assert(frame[p]==base);
+                    continue;
+                }
+                unsigned expected=dashboard::zones[(degrees-135)/90];
+                dial.needle=1080;
+                dashboard::render(frame,assets,dial);
+                assert(frame[p]==dashboard::color(expected));
+            }
         }
     }
     for(int i=0;i<7;i++){
@@ -61,11 +176,12 @@ int main(){
     for(int page=0;page<=4;page++){
         auto prior=dashboard::compose(page,-1,{},200,0);
         dashboard::render(incremental,assets,prior); memcpy(frame,incremental,sizeof frame);
-        for(int tick:{0,1,7,180,359,360,540,719,720,735,840,900,1079,1080,540,14,0,-1}){
+        for(int theme:{0,1,2,0}) for(int tick:{0,1,7,44,45,180,359,360,449,450,540,719,720,735,840,900,1079,1080,540,14,0,-1}){
             s.value[obd::Rpm]=tick*9000.f/1080;
             float speed=tick*float(page<3?240<<page:240)/1080;
             auto f=dashboard::compose(page,speed,tick<0?obd::Sample{}:s,200,0);
             if(page==4) f.road=(tick+1)%256;
+            f.theme=theme;
             assert(!strcmp(f.field[0],dashboard::compose(0,speed,s,200,0).field[0]));
             assert(page==4 || f.needle==tick);
             memset(damaged,0,sizeof damaged);
@@ -77,7 +193,7 @@ int main(){
                 // Check the red marker against the dial's physical x/y axes.
                 double a=(135+.25*std::clamp(tick,7,1073))*3.141592653589793/180;
                 int x=int(240+216*cos(a)),y=int(240+216*sin(a));
-                assert(frame[y*480+x]==dashboard::color(0xff001e));
+                assert(frame[y*480+x]==dashboard::color(0xff3210));
             }
             prior=f;
         }

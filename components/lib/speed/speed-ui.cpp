@@ -4,19 +4,95 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "nvs.h"
 #include <ctime>
 
 extern const uint8_t dash_bin_start[] asm("_binary_dash_bin_start");
 namespace {
 lv_obj_t *screen,*canvas;
+lv_obj_t *popup,*caption;
+dashboard::Themes themes;
+using dashboard::Choice;
+void settings(bool save){
+    nvs_handle_t h;
+    esp_err_t rc=nvs_open("dash_theme",save?NVS_READWRITE:NVS_READONLY,&h);
+    if(rc==ESP_OK){
+        size_t bytes=sizeof themes.saved;
+        if(save){
+            rc=nvs_set_blob(h,"v1",themes.saved,bytes);
+            if(rc==ESP_OK) rc=nvs_commit(h);
+        }else{
+            uint8_t values[3]{};
+            if(nvs_get_blob(h,"v1",values,&bytes)==ESP_OK && bytes==sizeof values)
+                for(int i=0;i<3;i++) themes.saved[i]=values[i]<3?values[i]:0;
+        }
+        nvs_close(h);
+    }
+    if(save && rc!=ESP_OK) ESP_LOGW("dashboard","theme save: %s",esp_err_to_name(rc));
+}
+void show_picker(){
+    if(!popup){
+        popup=lv_obj_create(screen);
+        lv_obj_remove_style_all(popup);
+        lv_obj_set_size(popup,306,92);
+        lv_obj_center(popup);
+        lv_obj_remove_flag(popup,LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_opa(popup,LV_OPA_COVER,0);
+        lv_obj_set_style_bg_color(popup,lv_color_hex(0x151d29),0);
+        lv_obj_set_style_radius(popup,22,0);
+        lv_obj_set_style_border_width(popup,2,0);
+        lv_obj_set_style_border_color(popup,lv_color_hex(0x516075),0);
+        for(int side:{-1,1}){
+            auto arrow=lv_label_create(popup);
+            lv_label_set_text(arrow,side<0?LV_SYMBOL_UP:LV_SYMBOL_DOWN);
+            lv_obj_set_size(arrow,58,58);
+            lv_obj_set_style_radius(arrow,16,0);
+            lv_obj_set_style_bg_color(arrow,lv_color_hex(0x303e51),0);
+            lv_obj_set_style_bg_opa(arrow,LV_OPA_COVER,0);
+            lv_obj_set_style_text_font(arrow,&lv_font_montserrat_28,0);
+            lv_obj_set_style_text_color(arrow,lv_color_white(),0);
+            lv_obj_set_style_text_align(arrow,LV_TEXT_ALIGN_CENTER,0);
+            lv_obj_set_style_pad_top(arrow,12,0);
+            lv_obj_align(arrow,LV_ALIGN_CENTER,side*114,0);
+        }
+        caption=lv_image_create(popup);
+        lv_obj_center(caption);
+    }
+    static lv_image_dsc_t titles[7]{};
+    int id=themes.caption();
+    auto &image=titles[id];
+    image.header.magic=LV_IMAGE_HEADER_MAGIC;
+    image.header.cf=LV_COLOR_FORMAT_RGB565;
+    image.header.w=152;image.header.h=64;image.header.stride=304;
+    image.data_size=dashboard::captionBytes;
+    image.data=dashboard::captions(dash_bin_start)+dashboard::captionBytes*id;
+    lv_image_set_src(caption,&image);
+    lv_obj_remove_flag(popup,LV_OBJ_FLAG_HIDDEN);
+}
 uint16_t *pixels;
 void invalidate(int x1,int y1,int x2,int y2){
     lv_area_t area{x1,y1,x2,y2};
     lv_obj_invalidate_area(canvas,&area);
 }
 }
+bool speed_theme_action(int page,Choice op){
+    if(op==Choice::none || !canvas || lv_screen_active()!=screen || dashboard::Themes::slot(page)<0) return false;
+    if(op!=Choice::open && themes.current<0) return false;
+    if(op==Choice::consume) return true;
+    bool changed=op==Choice::accept && themes.saved[themes.current]!=themes.preview;
+    themes.apply(page,op);
+    if(changed) settings(true);
+    if(themes.current<0) lv_obj_add_flag(popup,LV_OBJ_FLAG_HIDDEN);
+    else show_picker();
+    ESP_LOGI("dashboard","theme page=%d selection=%d picker=%d",page,themes.value(page)+1,themes.current>=0);
+    return true;
+}
+bool speed_theme_touch(int page,int x,int y,int dx,int dy){
+    return speed_theme_action(page,themes.touch(page,x,y,dx,dy));
+}
 lv_obj_t *speed_ui_get_canvas(){
     if(screen) return canvas;
+    settings(false);
     screen=lv_obj_create(nullptr);
     lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_color(screen,lv_color_black(),0);
@@ -43,13 +119,26 @@ void speed_ui_draw_at(int page,float speed,int32_t x,int32_t y){
     bool entering=previous!=page || lv_screen_active()!=screen;
     if(lv_screen_active()!=screen) lv_screen_load(screen);
     if(!canvas) return;
-    uint32_t now=esp_timer_get_time()/1000;
-    if(!entering && now-last<25) return;
+    const int64_t now_us=esp_timer_get_time();
+    uint32_t now=now_us/1000;
+    // Schedule against a fixed clock so loop jitter doesn't accumulate.
+    static int64_t next;
+    const int period=(page==6 || page==9)?16667:25000;
+    if(!entering && now_us<next) return;
+    // Skip missed slots after a long frame, keeping the original phase.
+    if(entering || now_us-next>=2*period) next=now_us;
+    next+=period;
+    if(next<=now_us) next+=period;
     uint32_t elapsed=now-last;
     last=now;
     const int index=page==6 ? config_save_get(CONFIG_SAVE_SPEED_RANGE) : page-6;
     auto frame=dashboard::compose(index,speed,obd::snapshot(),now,time(nullptr));
-    entering=entering || index!=prior.index;
+    if(entering && themes.current>=0){
+        themes.apply(page,Choice::cancel);
+        lv_obj_add_flag(popup,LV_OBJ_FLAG_HIDDEN);
+    }
+    frame.theme=themes.value(page);
+    entering=entering || index!=prior.index || frame.theme!=prior.theme;
     // Interpolate only the pointer. The numbers show the newest sample.
     if(entering || frame.needle<0 || prior.needle<0){
         origin=target=frame.needle;

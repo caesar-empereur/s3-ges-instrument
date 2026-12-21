@@ -30,7 +30,6 @@ void lvgl_clear_and_refresh_screen(void);
 
 #include "../gesture/gesture-fps.h"
 #include "../gyro/qmi.h"
-#include "../gyro/qmi-diag.h"
 #include "../gps/zhongkewei-gps.h"
 #include "../gps/gps-ui-lvgl.h"
 #include "../gps/track-recorder.h"
@@ -233,7 +232,12 @@ static ges_data_t get_attitude_display_data(void)
     return data;
 }
 
-static bool dashboard(int page){ return page==6 || (page>=9 && page<=12); }
+static bool is_dashboard(int page){ return page==6 || (page>=9 && page<=12); }
+extern "C" float get_obd_adapter_voltage(void)
+{
+    return obd::snapshot().get(obd::Volts,esp_timer_get_time()/1000);
+}
+
 static float get_speedometer_speed(void)
 {
     float speed=obd::snapshot().get(obd::Speed,esp_timer_get_time()/1000);
@@ -263,7 +267,7 @@ static void get_gfx_page_size(int screen_type, int32_t * width, int32_t * height
     }
     // The dashboard occupies the entire screen. A newly created LVGL
     // canvas does not have its final layout size until the first refresh.
-    else if(dashboard(screen_type)) {
+    else if(is_dashboard(screen_type)) {
         *width=480;
         *height=480;
         return;
@@ -303,12 +307,9 @@ static void draw_gfx_screen_at(int screen_type, int32_t x, int32_t y)
     }
 
     else if(screen_type == 5){
-        qmi_diag_t qmi{};
-        qmi_diag_get(&qmi);
-        gps_data_ref.mpu_temperature_c=qmi.connected ? qmi.temperature_c : NAN;
         gps_ui_draw_at(gps_data_ref,x,y);
     }
-    else if(dashboard(screen_type)){
+    else if(is_dashboard(screen_type)){
         speed_ui_draw_at(screen_type,get_speedometer_speed(), x, y);
     }
     else if(screen_type == 7){
@@ -344,10 +345,7 @@ extern "C" void show_gesture(){
 
 extern "C" void ges_show_handler(){
     // Both the physical buttons and touch gestures arrive here before drawing.
-    if(rendered_screen_type > 0 && ges_show_type > 0 && rendered_screen_type != ges_show_type) {
-        page_slide_begin(gfx_next_screen_type(rendered_screen_type) == ges_show_type
-                         ? PageSlide::Left : PageSlide::Right);
-    }
+    // Switch instrument pages directly. Only opening settings starts a slide.
     int64_t loop_start_us = esp_timer_get_time();
     gesture_fps_set_active(ges_lvgl_is_attitude_type(ges_show_type));
     int64_t sensor_start_us = loop_start_us;
@@ -408,7 +406,7 @@ extern "C" void ges_show_handler(){
     }
 #endif
 
-    if(dashboard(ges_show_type)){
+    if(is_dashboard(ges_show_type)){
         // 正方形屏幕的速度表页面：持续刷新速度表，并记录各阶段耗时。
         if(screen_changed){
             ESP_LOGI(TAG, "Entered dashboard %d",ges_show_type);
@@ -519,7 +517,7 @@ extern "C" void ges_show_handler(){
     }
     else if(ges_show_type){
         // 其他普通 GFX 页面只在需要时重画一次，之后交给 LVGL 正常刷新。
-        if(dashboard(rendered_screen_type)) {
+        if(is_dashboard(rendered_screen_type)) {
             ESP_LOGI(TAG, "Left speed screen, current GFX screen=%d", ges_show_type);
         }
         int64_t ui_start_us = esp_timer_get_time();
@@ -557,7 +555,7 @@ extern "C" void ges_show_handler(){
     }
     else{
         // ges_show_type == 0 表示回到配置菜单等普通 LVGL 界面。
-        if(dashboard(rendered_screen_type)) {
+        if(is_dashboard(rendered_screen_type)) {
             ESP_LOGI(TAG, "Left speed screen, returned to LVGL");
         }
         // 菜单页也记录 LVGL 耗时，fps 日志里的 loop 行可以看到渲染 + 送屏各占多少。
@@ -572,7 +570,7 @@ extern "C" void ges_show_handler(){
 
 extern "C" void update_gfx_screen(){
     // 外部通知普通页面需要重画。速度表和地图有自己的动态刷新逻辑，不依赖这个标记。
-    if(!dashboard(ges_show_type) && ges_show_type != 7) {
+    if(!is_dashboard(ges_show_type) && ges_show_type != 7) {
         gfx_screen_updated = false;
     }
 }

@@ -11,6 +11,7 @@
 #include "../configui/global_config.h"
 #include "../pins/pin-config.h"
 #include "../refresh/refresh-data.h"
+#include "../speed/speed-ui.h"
 
 #if ACTIVE_SCREEN_TYPE == SCREEN_TYPE_HUAXIACAI_480_480
 
@@ -247,6 +248,14 @@ void button_poll(void) {
     Action action;
     if(!actions || xQueueReceive(actions,&action,0)!=pdTRUE) return;
     int page=ges_show_type;
+    using dashboard::Choice;
+    Choice op=action==Action::left?Choice::up:action==Action::right?Choice::down:
+              action==Action::confirm?Choice::accept:action==Action::back?Choice::cancel:Choice::none;
+    if(speed_theme_action(page,op)){
+        lvgl_ignore_gfx_gesture_until_release();
+        audio_beep_play();
+        return;
+    }
     if(page) {
         if(action==Action::left || action==Action::right) {
             lvgl_ignore_gfx_gesture_until_release();

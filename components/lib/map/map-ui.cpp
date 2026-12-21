@@ -6,7 +6,8 @@
 #include "osm-tiles.h"
 #include "../refresh/refresh-data.h"
 
-#include "../font/app-font.h"
+#include "map-zoom.h"
+extern "C" { LV_FONT_DECLARE(map_font_16); }
 #include "../i18n/i18n.h"
 
 #include "esp_log.h"
@@ -65,7 +66,7 @@ static_assert([] {
 }(), "A 3x3 viewport must use all nine tile slots");
 }
 static lv_obj_t * s_gps_marker;
-static lv_obj_t * s_title_label;
+static lv_obj_t * s_credit;
 static lv_obj_t * s_status_label;
 static lv_obj_t * s_position_label;
 static lv_obj_t * s_control_btn[10];
@@ -101,7 +102,6 @@ static uint32_t s_last_motion;
 static bool s_was_online;
 static char s_osm_failed[9][28];
 static int s_failure_idx;
-static bool s_from_disk;
 static uint32_t s_next_fetch;
 static bool s_urgent_redraw;
 static bool s_embedded_draw;
@@ -109,9 +109,6 @@ static uint8_t s_active_control;
 static int16_t s_heading_deg;
 static bool s_has_heading;
 static TickType_t s_last_marker_log_tick;
-static char s_status_override[64];
-static TickType_t s_status_override_until;
-
 typedef struct {
     float x;
     float y;
@@ -203,18 +200,6 @@ static void clear_missing_tile_cache(void)
 {
     memset(s_missing_tile_keys, 0, sizeof(s_missing_tile_keys));
     s_missing_tile_next = 0;
-}
-
-static void set_status_override(const char * text)
-{
-    snprintf(s_status_override, sizeof(s_status_override), "%s", text);
-    s_status_override_until = xTaskGetTickCount() + pdMS_TO_TICKS(1800);
-}
-
-static bool status_override_active(void)
-{
-    return s_status_override[0] != '\0' &&
-           (int32_t)(s_status_override_until - xTaskGetTickCount()) > 0;
 }
 
 enum TileLoadState : uint8_t {
@@ -821,6 +806,8 @@ static void map_ui_create(void)
 
     for(int32_t i = 0; i < 9; i++) {
         s_tile_img[i] = lv_image_create(s_canvas);
+        lv_image_set_pivot(s_tile_img[i],0,0);
+        lv_image_set_antialias(s_tile_img[i],false);
         lv_obj_set_size(s_tile_img[i], TILE_SIZE, TILE_SIZE);
         lv_obj_remove_flag(s_tile_img[i], LV_OBJ_FLAG_SCROLLABLE);
         s_tile_paths[i][0] = '\0';
@@ -855,46 +842,24 @@ static void map_ui_create(void)
     lv_obj_add_flag(s_gps_marker, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(s_gps_marker, gps_marker_draw_event, LV_EVENT_DRAW_MAIN, NULL);
 
-    lv_obj_t * top_panel = lv_obj_create(s_root);
-    lv_obj_remove_style_all(top_panel);
-    lv_obj_set_size(top_panel, MAP_SP_W - 64, 46);
-    lv_obj_align(top_panel, LV_ALIGN_TOP_MID, 0, 18);
-    lv_obj_set_style_radius(top_panel, 6, 0);
-    lv_obj_set_style_bg_color(top_panel, lv_color_hex(0x07100C), 0);
-    lv_obj_set_style_bg_opa(top_panel, LV_OPA_70, 0);
-    lv_obj_set_style_border_width(top_panel, 1, 0);
-    lv_obj_set_style_border_color(top_panel, lv_color_hex(0x385044), 0);
-    lv_obj_remove_flag(top_panel, LV_OBJ_FLAG_SCROLLABLE);
-
-    s_title_label = create_label(top_panel, &lv_font_montserrat_14, lv_color_hex(0xE8FFF4));
-    lv_obj_set_size(s_title_label, 46, 28);
-    lv_obj_set_style_text_align(s_title_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_bg_color(s_title_label, lv_color_hex(0x178C68), 0);
-    lv_obj_set_style_bg_opa(s_title_label, LV_OPA_90, 0);
-    lv_obj_set_style_radius(s_title_label, 14, 0);
-    lv_obj_set_style_pad_top(s_title_label, 6, 0);
-    lv_label_set_text(s_title_label, "z9");
-    lv_obj_align(s_title_label, LV_ALIGN_LEFT_MID, 10, 0);
-
-    s_status_label = create_label(top_panel, &app_font_22, lv_color_hex(0xFFF2A8));
-    lv_obj_set_width(s_status_label, MAP_SP_W - 146);
-    lv_obj_set_style_text_align(s_status_label, LV_TEXT_ALIGN_LEFT, 0);
-    lv_label_set_text(s_status_label, "SD checking...");
-    lv_obj_align(s_status_label, LV_ALIGN_LEFT_MID, 68, 0);
-
-    s_position_label = create_label(s_root, &lv_font_montserrat_14, lv_color_hex(0xE8FFF4));
-    lv_obj_set_width(s_position_label, MAP_SP_W - 48);
-    lv_obj_set_style_text_align(s_position_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_position_label, LV_ALIGN_BOTTOM_MID, 0, -18);
-    lv_obj_set_style_bg_color(s_position_label,lv_color_hex(0x07100C),0);
-    lv_obj_set_style_bg_opa(s_position_label,LV_OPA_70,0);
-    // Keep the required attribution in a single line under the source badge.
-    lv_obj_t *credit=create_label(s_root,&lv_font_montserrat_14,lv_color_white());
-    lv_label_set_text(credit,"Copyright OpenStreetMap contributors");
-    lv_obj_set_style_bg_color(credit,lv_color_hex(0x07100C),0);
-    lv_obj_set_style_bg_opa(credit,LV_OPA_COVER,0);
-    lv_obj_set_style_pad_hor(credit,5,0);
-    lv_obj_align(credit,LV_ALIGN_TOP_LEFT,32,64);
+    // Let LVGL resize each chip to the actual translated text and coordinates.
+    auto badge=[](const lv_font_t *font, lv_align_t align, int x, int y){
+        auto label=create_label(s_root,font,lv_color_white());
+        lv_label_set_text(label,"");
+        lv_obj_set_size(label,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_color(label,lv_color_hex(0x071411),0);
+        lv_obj_set_style_bg_opa(label,LV_OPA_80,0);
+        lv_obj_set_style_pad_hor(label,6,0);
+        lv_obj_set_style_pad_ver(label,2,0);
+        lv_obj_set_style_radius(label,6,0);
+        lv_obj_align(label,align,x,y);
+        return label;
+    };
+    s_status_label=badge(&map_font_16,LV_ALIGN_TOP_LEFT,18,16);
+    s_position_label=badge(&lv_font_montserrat_14,LV_ALIGN_BOTTOM_MID,0,-14);
+    s_credit=badge(&map_font_16,LV_ALIGN_BOTTOM_LEFT,12,-40);
+    lv_label_set_text(s_credit,"© OpenStreetMap / HOT");
+    lv_obj_add_flag(s_credit,LV_OBJ_FLAG_HIDDEN);
 
     int32_t zoom_cx = MAP_SP_W - 70;
     create_map_control(s_root, zoom_cx, MAP_SP_H / 2 - 110, 82, "+", 5);
@@ -910,21 +875,20 @@ static void map_ui_create(void)
 #endif
 }
 
+static void change_zoom(uint8_t zoom,bool online)
+{
+    zoom=map_zoom::limit(zoom,online);
+    if(s_zoom==zoom) return;
+    ESP_LOGI(TAG,"zoom %u -> %u, source z%u, online=%d",s_zoom,zoom,map_zoom::source(zoom),online);
+    s_last_motion=millis();
+    s_zoom=zoom;
+    clear_missing_tile_cache();
+    s_pending_redraw=s_urgent_redraw=true;
+}
+
 void map_ui_set_zoom(uint8_t zoom)
 {
-    int32_t zoom_value = zoom;
-    if(zoom_value < MAP_UI_MIN_ZOOM) {
-        zoom_value = MAP_UI_MIN_ZOOM;
-    }
-    if(zoom_value > MAP_UI_MAX_ZOOM) {
-        zoom_value = MAP_UI_MAX_ZOOM;
-    }
-    zoom = (uint8_t)zoom_value;
-    if(s_zoom != zoom) {
-        s_last_motion=millis();
-        s_zoom = zoom;
-        clear_missing_tile_cache();
-    }
+    change_zoom(zoom,osm_wifi_ready());
 }
 
 void map_ui_pan_by_pixels(int32_t dx, int32_t dy)
@@ -967,6 +931,11 @@ static void update_gps_marker_position(gps_data_t gps_data, double center_world_
     double gps_tile_y_f = lat_to_tile_y(gps_data.latitude, s_zoom);
     double gps_world_x = gps_tile_x_f * (double)TILE_SIZE;
     double gps_world_y = gps_tile_y_f * (double)TILE_SIZE;
+    // At high magnification the GPS and viewport can be billions of pixels apart.
+    if(fabs(gps_world_x-center_world_x)>MAP_SP_W || fabs(gps_world_y-center_world_y)>MAP_SP_H){
+        lv_obj_add_flag(s_gps_marker,LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
     int32_t marker_x = MAP_SP_W / 2 + (int32_t)lround(gps_world_x - center_world_x);
     int32_t marker_y = MAP_SP_H / 2 + (int32_t)lround(gps_world_y - center_world_y);
 
@@ -1035,33 +1004,12 @@ static void follow_last_gps_if_valid(void)
 
 void map_ui_zoom_in(void)
 {
-    if(s_zoom < MAP_UI_MAX_ZOOM) {
-        uint8_t old_zoom = s_zoom;
-        map_ui_set_zoom(s_zoom + 1);
-        s_pending_redraw = true;
-        s_urgent_redraw = true;
-        ESP_LOGI(TAG, "zoom in %u -> %u", (unsigned)old_zoom, (unsigned)s_zoom);
-    }
-    else {
-        set_status_override(i18n_get(I18N_MAP_MAX_ZOOM));
-        s_pending_redraw = true;
-        s_urgent_redraw = true;
-        ESP_LOGI(TAG, "zoom in ignored at max z%u", (unsigned)s_zoom);
-    }
+    map_ui_set_zoom(s_zoom+1);
 }
 
 void map_ui_zoom_out(void)
 {
-    if(s_zoom > MAP_UI_MIN_ZOOM) {
-        uint8_t old_zoom = s_zoom;
-        map_ui_set_zoom(s_zoom - 1);
-        s_pending_redraw = true;
-        s_urgent_redraw = true;
-        ESP_LOGI(TAG, "zoom out %u -> %u", (unsigned)old_zoom, (unsigned)s_zoom);
-    }
-    else {
-        ESP_LOGI(TAG, "zoom out ignored at min z%u", (unsigned)s_zoom);
-    }
+    if(s_zoom>MAP_UI_MIN_ZOOM) map_ui_set_zoom(s_zoom-1);
 }
 
 void map_ui_center_on_gps(void)
@@ -1143,7 +1091,6 @@ static void collect_osm(){
         strlcpy(s_osm_failed[s_failure_idx++%9],key,sizeof key);
         return;
     }
-    s_from_disk=cached;
     int victim=find_tile_cache_victim();
     if(victim>=0){
         free(s_tile_cache_rgb565[victim]);
@@ -1183,7 +1130,9 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
     }
 
     collect_osm();
-    const bool online=ges_show_type==7 && osm_wifi_ready();
+    const bool connected=osm_wifi_ready();
+    const bool online=ges_show_type==7 && connected;
+    change_zoom(s_zoom,connected);
     if(online!=s_was_online){
         clear_missing_tile_cache();
         memset(s_osm_failed,0,sizeof s_osm_failed);
@@ -1215,42 +1164,46 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
     s_center_lat = lat;
     s_center_lon = lon;
 
-    double tile_x_f = lon_to_tile_x(lon, s_zoom);
-    double tile_y_f = lat_to_tile_y(lat, s_zoom);
+    // Keep tile keys, disk paths and requests at native resolution. The
+    // displayed zoom still drives panning and the GPS world coordinates.
+    const uint8_t source_zoom=map_zoom::source(s_zoom);
+    const int span=map_zoom::tile_span(s_zoom);
+    double tile_x_f = lon_to_tile_x(lon, source_zoom);
+    double tile_y_f = lat_to_tile_y(lat, source_zoom);
     int32_t center_tile_x = (int32_t)floor(tile_x_f);
     int32_t center_tile_y = (int32_t)floor(tile_y_f);
-    int32_t max_tile = (1 << s_zoom) - 1;
+    int32_t max_tile = (1 << source_zoom) - 1;
 
     center_tile_x = LV_CLAMP(0, center_tile_x, max_tile);
     center_tile_y = LV_CLAMP(0, center_tile_y, max_tile);
 
-    int32_t center_px_x = (int32_t)lround((tile_x_f-center_tile_x)*TILE_SIZE);
-    int32_t center_px_y = (int32_t)lround((tile_y_f-center_tile_y)*TILE_SIZE);
+    int32_t center_px_x = (int32_t)lround((tile_x_f-center_tile_x)*span);
+    int32_t center_px_y = (int32_t)lround((tile_y_f-center_tile_y)*span);
 
     if(!online && !gps_valid && s_follow_gps && mounted) {
         char default_path[MAP_SD_TILE_PATH_MAX];
         if(MAP_UI_USE_RGB565_TILES) {
             snprintf(default_path, sizeof(default_path), MAP_SD_RGB565_TILE_PATH_FORMAT,
-                     (unsigned)s_zoom, (long)center_tile_x, (long)center_tile_y);
+                     (unsigned)source_zoom, (long)center_tile_x, (long)center_tile_y);
         }
         else {
             snprintf(default_path, sizeof(default_path), MAP_SD_JPG_TILE_PATH_FORMAT,
-                     (unsigned)s_zoom, (long)center_tile_x, (long)center_tile_y);
+                     (unsigned)source_zoom, (long)center_tile_x, (long)center_tile_y);
         }
 
         bool default_tile_exists = file_exists(default_path);
         if(!default_tile_exists && MAP_UI_USE_RGB565_TILES) {
             snprintf(default_path, sizeof(default_path), MAP_SD_JPG_TILE_PATH_FORMAT,
-                     (unsigned)s_zoom, (long)center_tile_x, (long)center_tile_y);
+                     (unsigned)source_zoom, (long)center_tile_x, (long)center_tile_y);
             default_tile_exists = file_exists(default_path);
         }
 
-        if(!default_tile_exists && find_first_existing_tile(s_zoom, &center_tile_x, &center_tile_y)) {
-            center_px_x = TILE_SIZE / 2;
-            center_px_y = TILE_SIZE / 2;
-            set_center_from_tile((double)center_tile_x + 0.5, (double)center_tile_y + 0.5, s_zoom);
+        if(!default_tile_exists && find_first_existing_tile(source_zoom, &center_tile_x, &center_tile_y)) {
+            center_px_x = span / 2;
+            center_px_y = span / 2;
+            set_center_from_tile((double)center_tile_x + 0.5, (double)center_tile_y + 0.5, source_zoom);
             ESP_LOGI(TAG, "No GPS fix, using first existing z%u tile %ld/%ld",
-                     (unsigned)s_zoom, (long)center_tile_x, (long)center_tile_y);
+                     (unsigned)source_zoom, (long)center_tile_x, (long)center_tile_y);
         }
     }
 
@@ -1267,18 +1220,16 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
             int32_t tile_x = center_tile_x + col;
             int32_t tile_y = center_tile_y + row;
             const int idx=map_grid::slot(tile_x,tile_y);
-            int32_t draw_x = MAP_SP_W / 2 - center_px_x + col * TILE_SIZE;
-            int32_t draw_y = MAP_SP_H / 2 - center_px_y + row * TILE_SIZE;
-
-            lv_obj_set_pos(s_tile_img[idx], draw_x, draw_y);
+            int32_t draw_x = MAP_SP_W / 2 - center_px_x + col * span;
+            int32_t draw_y = MAP_SP_H / 2 - center_px_y + row * span;
 
             char key[28];
-            snprintf(key, sizeof(key), "%u/%ld/%ld", (unsigned)s_zoom,
+            snprintf(key, sizeof(key), "%u/%ld/%ld", (unsigned)source_zoom,
                      (long)tile_x, (long)tile_y);
 
             bool valid=tile_x>=0 && tile_y>=0 && tile_x<=max_tile && tile_y<=max_tile;
             bool onscreen=draw_x<MAP_SP_W && draw_y<MAP_SP_H &&
-                          draw_x+TILE_SIZE>0 && draw_y+TILE_SIZE>0;
+                          draw_x+span>0 && draw_y+span>0;
             char low_key[28];
             snprintf(low_key,sizeof low_key,"~%.26s",key);
             // With a modulo grid, overlap retains both its LVGL object
@@ -1291,6 +1242,8 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                 lv_obj_add_flag(s_tile_img[idx],LV_OBJ_FLAG_HIDDEN);
                 continue;
             }
+            lv_image_set_scale(s_tile_img[idx],LV_SCALE_NONE*(span/TILE_SIZE));
+            lv_obj_set_pos(s_tile_img[idx],draw_x,draw_y);
             if(same) lv_obj_remove_flag(s_tile_img[idx],LV_OBJ_FLAG_HIDDEN);
             if(online){
                 char osm_key[28];
@@ -1309,7 +1262,7 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                         continue;
                     }
                 }
-                int dx=draw_x+TILE_SIZE/2-MAP_SP_W/2,dy=draw_y+TILE_SIZE/2-MAP_SP_H/2;
+                int dx=draw_x+span/2-MAP_SP_W/2,dy=draw_y+span/2-MAP_SP_H/2;
                 int score=dx*dx+dy*dy;
                 // Start the centre request as soon as the view settles.
                 // A short grace period lets the SD slot finish mounting.
@@ -1337,7 +1290,6 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                     if(s_tile_load_result[idx] && loaded_key[0] != '\0') {
                         bool disk=loaded_key[0]=='@';
                         if((disk && online && !strcmp(loaded_key+1,key)) || !strcmp(loaded_key,key) || !strcmp(loaded_key,low_key)) {
-                            if(disk) s_from_disk=true;
                             prepare_rgb565_tile_dsc(idx);
                             lv_image_cache_drop(&s_tile_dsc[idx]);
                             lv_image_set_src(s_tile_img[idx], &s_tile_dsc[idx]);
@@ -1388,7 +1340,7 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                 if(MAP_UI_USE_RGB565_TILES) {
                     char rgb_path[MAP_SD_TILE_PATH_MAX];
                     snprintf(rgb_path, sizeof(rgb_path), MAP_SD_RGB565_TILE_PATH_FORMAT,
-                             (unsigned)s_zoom, (long)tile_x, (long)tile_y);
+                             (unsigned)source_zoom, (long)tile_x, (long)tile_y);
                     if(queue_rgb565_tile_load(idx, key, rgb_path)) {
                         loaded_this_draw++;
                         more_tiles_pending = true;
@@ -1402,7 +1354,7 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
 #if LV_USE_LODEPNG || LV_USE_LIBPNG
                     char png_path[MAP_SD_TILE_PATH_MAX];
                     snprintf(png_path, sizeof(png_path), MAP_SD_PNG_TILE_PATH_FORMAT,
-                             (unsigned)s_zoom, (long)tile_x, (long)tile_y);
+                             (unsigned)source_zoom, (long)tile_x, (long)tile_y);
                     snprintf(s_tile_paths[idx], sizeof(s_tile_paths[idx]), "A:%s", png_path);
                     snprintf(s_tile_keys[idx], sizeof(s_tile_keys[idx]), "%s", key);
 
@@ -1419,7 +1371,7 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
                 if(!loaded && MAP_UI_ALLOW_JPG_FALLBACK) {
                     char fs_path[MAP_SD_TILE_PATH_MAX];
                     snprintf(fs_path, sizeof(fs_path), MAP_SD_JPG_TILE_PATH_FORMAT,
-                             (unsigned)s_zoom, (long)tile_x, (long)tile_y);
+                             (unsigned)source_zoom, (long)tile_x, (long)tile_y);
                     snprintf(s_tile_paths[idx], sizeof(s_tile_paths[idx]), "A:%s", fs_path);
                     snprintf(s_tile_keys[idx], sizeof(s_tile_keys[idx]), "%s", key);
 
@@ -1450,69 +1402,33 @@ void map_ui_draw_at(gps_data_t gps_data, int32_t x, int32_t y)
             s_next_fetch=millis()+500;
         }
     }
-    bool override_active = status_override_active();
-    static int shown_zoom=-1;
-    if(shown_zoom!=s_zoom){
-        lv_label_set_text_fmt(s_title_label,"z%u",(unsigned)s_zoom);
-        shown_zoom=s_zoom;
-    }
-    if(override_active) {
-        lv_obj_set_style_text_color(s_status_label, lv_color_hex(0xFFF2A8), 0);
-        lv_label_set_text(s_status_label, s_status_override);
-    }
-    else if(gps_valid) {
-        const char * fix_text = !s_follow_gps ? "Manual" : "GPS";
-        lv_obj_set_style_text_color(s_status_label, lv_color_hex(0xA9DBC2), 0);
-        lv_label_set_text_fmt(s_status_label, "%s  %s  %s",
-                              mounted ? "SD OK" : map_sd_last_error(), fix_text,
-                              MAP_UI_USE_RGB565_TILES ? "RGB565" : "JPG");
-    }
-    else {
-        int visible=0, previews=0, osm_count=0;
-        for(int i=0;i<9;i++){
-            if(lv_obj_has_flag(s_tile_img[i],LV_OBJ_FLAG_HIDDEN)) continue;
-            ++visible;
-            if(s_tile_keys[i][0]=='~') ++previews;
-            if(s_tile_keys[i][0]=='@') ++osm_count;
-        }
-        static int last_osm_count=-1;
-        if(osm_count!=last_osm_count){
-            ESP_LOGI(TAG,"OSM visible=%d total=%d Wi-Fi=%d",osm_count,visible,online);
-            last_osm_count=osm_count;
-        }
-        char status[64];
-        if(online && osm_count){
-            snprintf(status,sizeof status,"%s%s",s_from_disk?"OSM cache":"OSM",previews?" + preview":osm_count<visible?" + SD":"");
-        }else if(previews) strlcpy(status,online && !osm_backoff()?"Preview / Loading OSM":"SD preview",sizeof status);
-        else if(online && !osm_backoff()) strlcpy(status,visible?"SD / Loading OSM":"Loading OSM...",sizeof status);
-        else if(online) strlcpy(status,visible?"SD / OSM unavailable":"OSM unavailable",sizeof status);
-        else if(!s_tile_load_task) strlcpy(status,"Tile worker unavailable",sizeof status);
-        else if(!mounted) snprintf(status,sizeof status,"SD: %s",map_sd_last_error());
-        else if(!visible) strlcpy(status,more_tiles_pending?"Loading tiles...":"No tiles here",sizeof status);
-        else snprintf(status,sizeof status,"Offline  Z%u",(unsigned)s_zoom);
-        if(strcmp(status,lv_label_get_text(s_status_label))){
-            lv_obj_set_style_text_color(s_status_label,lv_color_hex(osm_count?0x92F6B0:0xFFF2A8),0);
-            lv_label_set_text(s_status_label,status);
-        }
-        static int previous=-1;
-        if(previous!=visible){
-            ESP_LOGI(TAG,"z%u visible=%d mounted=%d pending=%d",(unsigned)s_zoom,visible,mounted,more_tiles_pending);
-            previous=visible;
+    bool showing_hot=false;
+    for(int i=0;i<9;i++){
+        if(s_tile_keys[i][0]=='@' && !lv_obj_has_flag(s_tile_img[i],LV_OBJ_FLAG_HIDDEN)){
+            showing_hot=true;
+            break;
         }
     }
+    if(showing_hot) lv_obj_remove_flag(s_credit,LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_credit,LV_OBJ_FLAG_HIDDEN);
+    bool zh=i18n_get_language()==I18N_LANGUAGE_ZH_CN;
+    char status[40];
+    snprintf(status,sizeof status,"Z%u  %s",(unsigned)s_zoom,
+             online?(zh?"在线地图":"Online"):(zh?"离线地图":"Offline"));
+    if(strcmp(status,lv_label_get_text(s_status_label))) lv_label_set_text(s_status_label,status);
     char pos[48];
     snprintf(pos,sizeof pos,"%.5f, %.5f",lat,lon);
     if(strcmp(pos,lv_label_get_text(s_position_label))) lv_label_set_text(s_position_label,pos);
     update_gps_marker_position(gps_data,
-                               tile_x_f * (double)TILE_SIZE,
-                               tile_y_f * (double)TILE_SIZE,
+                               tile_x_f * (double)span,
+                               tile_y_f * (double)span,
                                gps_valid);
 
     if(!s_embedded_draw && lv_screen_active() != s_screen) {
         lv_screen_load(s_screen);
     }
 
-    s_pending_redraw = more_tiles_pending || override_active;
+    s_pending_redraw = more_tiles_pending;
     s_urgent_redraw = false;
 }
 

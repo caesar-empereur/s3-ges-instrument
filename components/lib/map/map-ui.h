@@ -5,14 +5,8 @@
 #include <lvgl.h>
 #include <stdint.h>
 
-/*
- * 地图缩放级别配置。
- * SD 卡里如果只准备了 z0-z9，就保持最大缩放为 9。
- * 如果已经准备了 z0-z12 或更高，需要把 MAP_UI_MAX_ZOOM 同步改大。
- */
+/* SD and online tile limits are defined separately in map-zoom.h. */
 #define MAP_UI_MIN_ZOOM 0
-
-#define MAP_UI_MAX_ZOOM 17
 
 #define MAP_UI_DEFAULT_ZOOM 5
 

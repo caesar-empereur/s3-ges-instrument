@@ -8,11 +8,12 @@ constexpr unsigned WHITE=0xf5f9ff,CYAN=0x00ffff,ORANGE=0xffbf00,RED=0xff2034;
 struct Frame {
     int index;
     int needle=-1;
+    int theme=0;
     int road=0;
     char field[9][16]{};
     unsigned alarm=0;
     bool operator==(const Frame &b)const{
-        return index==b.index && needle==b.needle && road==b.road && alarm==b.alarm &&
+        return index==b.index && needle==b.needle && theme==b.theme && road==b.road && alarm==b.alarm &&
             !memcmp(field,b.field,sizeof field);
     }
 };
@@ -64,46 +65,106 @@ inline uint16_t color(unsigned c){
     return ((c>>8)&0xf800)|((c>>5)&0x7e0)|((c>>3)&31);
 }
 using Damage=void(*)(int,int,int,int);
+constexpr unsigned zones[]={CYAN,0xffe600,RED};
+constexpr size_t bytes=480*480*2;
+constexpr size_t masks=11*96*160+13*30*48;
+constexpr size_t captionBytes=152*64*2;
+inline const uint8_t *captions(const uint8_t *assets){
+    const uint8_t *table=assets+bytes*7+masks;
+    uint32_t length;
+    memcpy(&length,table+1080*4,sizeof length);
+    return table+1081*4+((length+3)&~3u);
+}
+// Transform the existing background instead of storing extra full-screen images.
+// The same transform restores the pixels behind changed digits and road markings.
+inline void background(uint16_t *out,const uint16_t *base,const Frame &f,int x,int y,int w,int h){
+    // Restoring a digit inside the dial or in the lower gap never touches
+    // either coloured rail. Avoid testing every pixel for arc membership.
+    const int dxMax=std::max(abs(2*x-479),abs(2*(x+w-1)-479));
+    const int dyMax=std::max(abs(2*y-479),abs(2*(y+h-1)-479));
+    const bool plain=!f.theme || f.index>4 || (f.index<4 &&
+        (2*y-479>dxMax || dxMax*dxMax+dyMax*dyMax<302*302));
+    for(int row=y;row<y+h;row++){
+        int start=row*480+x;
+        memcpy(out+start,base+start,w*2);
+        if(plain) continue;
+        if(f.index==4){
+            for(int p=start;p<start+w;p++){
+                unsigned c=base[p],r=c>>11,g=(c>>5)&63,b=c&31;
+                if(f.theme==1){
+                    unsigned intensity=(2*r+g+1)/2;
+                    out[p]=(b<<11)|(intensity<<5)|(intensity>>1);
+                }else out[p]=(r<<11)|(((g+2*b)/2)<<5)|b;
+            }
+            continue;
+        }
+        // Half-pixel coordinates match the antialiased arcs in assets.cjs.
+        int dy=2*row-479;
+        for(int col=x;col<x+w;col++){
+            int dx=2*col-479;
+            if(dy>abs(dx)) continue;
+            int rr=dx*dx+dy*dy;
+            if(!((rr>=302*302 && rr<314*314) || (rr>=458*458 && rr<474*474))) continue;
+            int p=row*480+col;
+            unsigned a=f.index==3?(base[p]&31):(base[p]>>11);
+            if(a<2) continue;
+            unsigned c=f.theme==2?0xb8bcbf:zones[dx<dy?0:dx> -dy?2:1];
+            out[p]=color((((c>>16)*a/31)<<16)|((((c>>8)&255)*a/31)<<8)|((c&255)*a/31));
+        }
+    }
+}
 inline void render(uint16_t *out,const uint8_t *assets,const Frame &f,
                    const Frame *prev=nullptr, Damage dirty=nullptr){
-    constexpr size_t bytes=480*480*2;
     const auto *base=reinterpret_cast<const uint16_t*>(assets+bytes*f.index);
-    if(prev && prev->index!=f.index) prev=nullptr;
-    if(!prev) memcpy(out,base,bytes);
+    if(prev && (prev->index!=f.index || prev->theme!=f.theme)) prev=nullptr;
+    if(!prev){
+        background(out,base,f,0,0,480,480);
+        if(dirty) dirty(0,0,479,479);
+    }
     auto restore=[&](int x,int y,int w,int h){
         if(!prev) return;
         if(dirty) dirty(x,y,x+w-1,y+h-1);
-        for(int r=y;r<y+h;r++) memcpy(out+r*480+x,base+r*480+x,w*2);
+        background(out,base,f,x,y,w,h);
     };
     auto number=[&](int x,int y,int height,int width,int field,unsigned ink=WHITE){
         const char *s=f.field[field];
         bool sameColor=prev && !((prev->alarm^f.alarm)&(1u<<field));
         if(sameColor && !strcmp(s,prev->field[field])) return;
-        int areaW=width,areaH=height;
         const bool big=height>48;
         const int w=big?96:30,h=big?160:48;
         const auto atlas=assets+bytes*7+(big?0:11*96*160);
         int count=strlen(s);
         if(!count) return;
-        bool reuse=sameColor && size_t(count)==strlen(prev->field[field]);
-        if(!reuse) restore(x-areaW/2,y-areaH/2,areaW,areaH);
+        int priorCount=prev?strlen(prev->field[field]):0;
+        bool reuse=sameColor && count==priorCount;
         int advance=std::min(width/count,height*w/h);
+        if(!reuse && prev){
+            int span=std::min(width,std::max(count,priorCount)*(height*w/h));
+            int top=big?height/16:0, bottom=big?height/5:0;
+            restore(x-span/2,y-height/2+top,span,height-top-bottom);
+        }
         height=std::min(height,advance*h/w);
         x-=advance*count/2;y-=height/2;
+        // Non-transparent pixels in the 96x160 masks lie in [8,88) x [10,124).
+        // Skip blank margins and reuse horizontal samples for all rows.
+        const int left=big?advance/12:0, right=advance-left;
+        const int top=big?height/16:0, bottom=big?(height*124+159)/160:height;
+        uint8_t columns[96];
+        for(int j=left;j<right;j++) columns[j]=j*w/advance;
         uint16_t fg=color(ink);
         for(;*s;s++,x+=advance){
             if(reuse){
                 if(*s==prev->field[field][s-f.field[field]]) continue;
-                restore(x,y,advance,height);
+                restore(x+left,y+top,right-left,bottom-top);
             }
             int glyph=*s=='-'?10:*s=='.'?11:*s==':'?12:*s-'0';
             if(glyph<0 || glyph>(big?10:12)) continue;
             auto mask=atlas+glyph*w*h;
-            for(int row=0;row<height;row++){
+            for(int row=top;row<bottom;row++){
                 auto dst=out+(y+row)*480+x;
                 auto src=mask+row*h/height*w;
-                for(int j=0;j<advance;j++){
-                    int a=src[j*w/advance]>>3;
+                for(int j=left;j<right;j++){
+                    int a=src[columns[j]]>>3;
                     if(a==31) dst[j]=fg;
                     else if(a){
                         unsigned bg=dst[j],b=32-a;
@@ -115,15 +176,13 @@ inline void render(uint16_t *out,const uint8_t *assets,const Frame &f,
         }
     };
     if(f.index<=3){
-        bool tach=f.index==3;
+        bool solid=f.theme==2;
         number(240,221,142,256,0);
-        if(tach) number(240,405,76,200,1,ORANGE);
-        else number(240,405,46,168,1,ORANGE);
+        number(240,405,f.index==3?76:58,200,1,ORANGE);
         const int old=prev?prev->needle:-1;
         if(old==f.needle) return;
         // The atlas stores each pixel's address once in clockwise order.
         // Only revisit the swept area and the previous/current red markers.
-        constexpr size_t masks=11*96*160+13*30*48;
         const uint8_t *table=assets+bytes*7+masks,*points=table+1081*4;
         auto offset=[&](int step){
             uint32_t value;
@@ -131,45 +190,86 @@ inline void render(uint16_t *out,const uint8_t *assets,const Frame &f,
             return value;
         };
         auto marker=[](int n){return std::clamp(n,7,1073);};
-        int first=std::max(0,std::min(old,f.needle)-14);
+        // Two major speed divisions = 45 degrees. Restore the entire old
+        // tail even when the speed decreases or the data becomes stale.
+        constexpr int trail=180,head=24;
+        int lo=std::min(old,f.needle);
+        if(!solid && lo<0) lo=std::max(old,f.needle);
+        int first=std::max(0,lo-(solid?14:trail));
         int end=std::min(1080,std::max(old,f.needle)+14);
         int left=480,right=-1,top=480,bottom=-1;
         // White tick marks on the idle band become dark ink on solid color.
-        static constexpr unsigned colors[]={CYAN,ORANGE,RED};
         uint16_t fill[3][32];
-        for(int k=0;k<3;k++)for(int j=0;j<32;j++){
-            int light=32-j;
-            unsigned c=colors[k];
+        if(!solid){
+            const unsigned hot=color(0xff4818);
+            // Recover white antialias coverage above the grey base (#383c40).
+            for(int red=0;red<32;red++){
+                unsigned ink=(std::max(0,red-7)*31+12)/24;
+                unsigned g=(((hot>>5)&63)*(31-ink)+63*ink+15)/31;
+                unsigned b=((hot&31)*(31-ink)+31*ink+15)/31;
+                fill[0][red]=(31<<11)|(g<<5)|b;
+            }
+        }
+        for(int k=0;solid && k<3;k++)for(int j=0;j<32;j++){
+            int light=32-std::max(0,j-7)*32/24;
+            unsigned c=zones[k];
             fill[k][j]=color((((c>>16)*light>>5)<<16) |
                             ((((c>>8)&255)*light>>5)<<8) | ((c&255)*light>>5));
         }
         const uint8_t *point=points+offset(first);
+        const unsigned plain=1u<<(19+f.index);
+        const int tip=marker(f.needle);
         for(int i=first;i<end;i++){
-            int zone=i/360; // Three equal 90-degree sectors on both dials.
-            int delta=abs(2*i+1-2*marker(f.needle));
+            int zone=i/360;
+            int distance=f.needle-i;
+            unsigned strength=std::clamp((trail-distance)*256/(trail-head),0,256);
+            int delta=abs(2*i+1-2*tip);
+            bool line=f.needle>=0 && delta<=13;
+            bool fading=!solid && distance>0 && strength>0;
+            const uint16_t needle=color(delta<=11?0xff3210:0x501400);
+            // Most pixels in one slice have the same original colour. Blend
+            // those only once; preserve the exact antialiasing on tick labels.
+            auto blend=[&](uint16_t pixel){
+                unsigned ink=pixel>>11,hot=fill[0][ink],cold=256-strength;
+                unsigned r=(ink*cold+31*strength+128)>>8;
+                unsigned g=(((pixel>>5)&63)*cold+((hot>>5)&63)*strength+128)>>8;
+                unsigned b=((pixel&31)*cold+(hot&31)*strength+128)>>8;
+                return uint16_t((r<<11)|(g<<5)|b);
+            };
+            const uint16_t grey=color(0x383c40);
+            const uint16_t common=line?needle:fading?blend(grey):
+                solid && i<f.needle?fill[zone][grey>>11]:grey;
             const uint8_t *limit=points+offset(i+1);
             for(;point<limit;point+=3){
                 unsigned packed=point[0]|(point[1]<<8)|(point[2]<<16);
                 int p=packed&0x3ffff;
-                uint16_t pixel=base[p];
-                if(f.needle>=0 && (packed>>18) && delta<=13){
-                    pixel=delta<=7 ? color(0xff001e) : delta<=9 ? 0xffff : 0;
-                }else if(i<f.needle){
-                    unsigned ink=zone==0?pixel>>11:zone==1?pixel&31:(pixel>>6)&31;
-                    pixel=fill[zone][ink];
+                uint16_t pixel=common;
+                if(!(packed&plain)){
+                    pixel=base[p];
+                    if(line){
+                        if((packed&(1u<<18)) || (pixel>>11)<18) pixel=needle;
+                    }else if(fading) pixel=blend(pixel);
+                    else if(solid && i<f.needle) pixel=fill[zone][pixel>>11];
                 }
                 out[p]=pixel;
-                if(prev){
+                if(prev && (packed&(1u<<23))){
                     int x=p%480,y=p/480;
                     left=std::min(x,left);right=std::max(x,right);
                     top=std::min(y,top);bottom=std::max(y,bottom);
                 }
             }
+            // Split long sweeps so a curved tail doesn't flush its empty centre.
+            if(prev && dirty && (i-first+1)%90==0 && right>=left){
+                dirty(left,top,right,bottom);
+                left=top=480;
+                right=bottom=-1;
+            }
         }
         if(prev && dirty && right>=left) dirty(left,top,right,bottom);
     }else if(f.index==4){
         number(240,177,160,400,0);
-        for(int i=0;i<4;i++)number(i%2?408:72,i<2?76:438,41,136,i+1);
+        constexpr int centers[]={72,350,72,408};
+        for(int i=0;i<4;i++)number(centers[i],i<2?76:438,41,136,i+1);
         if(!prev || prev->road!=f.road){
             restore(187,348,106,132);
             for(int y=0;y<132;y++){

@@ -23,6 +23,7 @@ extern int ges_show_type;
 int gfx_next_screen_type(int current);
 int gfx_prev_screen_type(int current);
 int gfx_normalize_screen_type(int current);
+float get_obd_adapter_voltage(void);
 
 
 #ifdef __cplusplus

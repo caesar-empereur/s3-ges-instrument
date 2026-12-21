@@ -115,13 +115,7 @@ F:\map\rgb565\9\421\212.bin
 | z15-z16 | 街道级比较实用，骑行/户外导航更舒服 |
 | z17+ | 楼栋、小路、非常细节 |
 
-当前代码最大缩放级别是：
-
-```cpp
-#define MAP_UI_MAX_ZOOM 9
-```
-
-如果 SD 卡已经准备了更高 zoom，比如 z12、z14，需要同步修改 `components/lib/map/map-ui.h` 里的 `MAP_UI_MAX_ZOOM`，否则界面最多只能缩放到 z9。
+离线 SD 地图最高 Z17。联网时 HOT 原生瓦片最高 Z19，更高层级在本地放大到 Z25。断网时保留中心坐标，超过离线上限的视图回到 Z17。缩放参数在 `map-zoom.h`。
 
 ## 容量估算
 
@@ -233,17 +227,13 @@ F:\map\rgb565\...\...\....bin
 当前几个重要参数在 `map-ui.h`：
 
 ```cpp
-#define MAP_UI_MAX_ZOOM 9
 #define MAP_UI_USE_RGB565_TILES 1
 #define MAP_UI_ALLOW_JPG_FALLBACK 0
-#define MAP_UI_TILE_MEMORY_CACHE_COUNT 64
+#define MAP_UI_TILE_MEMORY_CACHE_COUNT 12
 ```
 
 说明：
 
-- `MAP_UI_MAX_ZOOM`：界面允许缩放到的最大级别。
 - `MAP_UI_USE_RGB565_TILES`：优先读取 RGB565 `.bin`。
 - `MAP_UI_ALLOW_JPG_FALLBACK`：是否允许找不到 `.bin` 时读取 JPG。
-- `MAP_UI_TILE_MEMORY_CACHE_COUNT`：内存缓存瓦片数量，64 张大约占 8MB PSRAM。
-
-如果 SD 卡准备了 z12，但是 `MAP_UI_MAX_ZOOM` 还是 9，界面仍然只能到 z9。
+- `MAP_UI_TILE_MEMORY_CACHE_COUNT`：内存缓存瓦片数量，12 张大约占 1.5 MiB PSRAM。

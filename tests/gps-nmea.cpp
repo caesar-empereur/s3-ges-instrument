@@ -1,4 +1,5 @@
 #include "../components/lib/gps/nmea.h"
+#include "../components/lib/gps/coordinate-display.h"
 #include <cassert>
 
 static bool send(Nmea& rx,const char *body,uint32_t now){
@@ -26,6 +27,12 @@ int main(){
     assert(d.fix_valid && d.altitude_valid && d.heading_valid && d.velocity_valid);
     assert(!strcmp(d.utc_time,"2024-02-29 00:01:01"));
     assert(fabs(d.latitude-31.2)<1e-5 && d.longitude==121.5);
+    CoordinateDisplay east(d.longitude,false,true),north(d.latitude,true,true);
+    assert(!strcmp(east.degrees,"E 121°") && !strcmp(east.minutes,"30' 00.0\""));
+    assert(!strcmp(north.degrees,"N 31°") && !strcmp(north.minutes,"12' 00.0\""));
+    CoordinateDisplay carry(12.999999f,false,true),missing(0,true,false),edge(-90,true,true);
+    assert(!strcmp(carry.degrees,"E 13°") && !strcmp(carry.minutes,"00' 00.0\""));
+    assert(!strcmp(missing.degrees,"--°") && !strcmp(edge.degrees,"S 90°"));
     assert(d.speed==19 && d.speed_kont==10 && d.altitude==26 && d.altitude_feet==84);
     assert(rx.used_count(800)==9 && d.gps_sat_num==12 && d.beidou_sat_num==11);
     assert(send(rx,"GNVTG,123.4,T,,M,10.8,N,20.0,K,A",1000));
@@ -37,6 +44,8 @@ int main(){
     d=rx.read(15000);
     assert(d.fix_valid && !d.heading_valid && d.speed_valid && !d.altitude_valid);
     assert(d.latitude==-12 && d.longitude==-77 && !strcmp(d.utc_time,"2026-01-01 07:30:01"));
+    assert(!strcmp(CoordinateDisplay(d.longitude,false,true).degrees,"W 77°"));
+    assert(!strcmp(CoordinateDisplay(d.latitude,true,true).degrees,"S 12°"));
     assert(send(rx,"GNRMC,003001,A,1261.0,N,07700.0,E,0,0,010126",16000));
     assert(!rx.read(16000).fix_valid);
 }

@@ -24,6 +24,7 @@
 #include "../gesture/horizon-draw-lvgl.h"
 #include "fps-monitor.h"
 #include "../refresh/refresh-data.h"
+#include "../speed/speed-ui.h"
 #include "../configui/configlvgl.h"
 #include "../configui/config-save.h"
 #include "../map/map-ui.h"
@@ -614,6 +615,10 @@ static void switch_gfx_screen_by_ui_swipe(int32_t ui_dx, int32_t ui_dy,
     int32_t distance_sq = ui_dx * ui_dx + ui_dy * ui_dy;
     bool distance_ready =
         distance_sq >= (GESTURE_DISTANCE_PIXEL * GESTURE_DISTANCE_PIXEL);
+    if(speed_theme_touch(ges_show_type,start_ui_x,start_ui_y,ui_dx,ui_dy)){
+        audio_beep_play();
+        return;
+    }
     bool starts_in_switch_area = point_in_gfx_switch_area(start_ui_x, start_ui_y);
     bool starts_from_ui_bottom = start_ui_y >= display_idf_get_height() * 2 / 3;
     bool ui_swipe_up = ui_dy < 0 && -ui_dy > abs(ui_dx);
@@ -1249,7 +1254,8 @@ void lvgl_display_init(){
 static inline void gfx_loop_yield(void)
 {
     static TickType_t last_loop_tick = 0;
-    const TickType_t min_period = pdMS_TO_TICKS(GFX_LOOP_MIN_PERIOD_MS);
+    const bool ring=ges_show_type==6 || ges_show_type==9;
+    const TickType_t min_period = pdMS_TO_TICKS(ring?2:GFX_LOOP_MIN_PERIOD_MS);
     TickType_t elapsed = xTaskGetTickCount() - last_loop_tick;
     vTaskDelay(elapsed < min_period ? min_period - elapsed : 1);
     last_loop_tick = xTaskGetTickCount();
@@ -1428,6 +1434,13 @@ void lvgl_check_touch(){
             Serial.printf("Detected UI gesture: dx:%4d, dy:%4d, start_x:%u, start_y:%u, rotation:%u\n",
                           int(ui_dx), int(ui_dy), start_ui_x, start_ui_y, display_idf_get_rotation());
 
+            if(speed_theme_touch(ges_show_type,start_ui_x,start_ui_y,ui_dx,ui_dy)){
+                audio_beep_play();
+                lastPressed=false;
+                ges_show_handler();
+                gfx_loop_yield();
+                return;
+            }
             // Swipe up from the bottom returns to the LVGL config screen.
 
             if(distance_ready && starts_in_switch_area && starts_from_ui_bottom && ui_swipe_up) {

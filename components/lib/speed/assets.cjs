@@ -16,8 +16,8 @@ function line(x,y,u,v,c,w){
 function arc(x,y,r,start,end,c,w){
  g.beginPath();g.arc(x,y,r,start*Math.PI/180,end*Math.PI/180);g.strokeStyle=c;g.lineWidth=w;g.stroke()
 }
-function save(){
- let a=g.getImageData(0,0,480,480).data,b=Buffer.alloc(480*480*2)
+function save(w=480,h=480){
+ let a=g.getImageData(0,0,w,h).data,b=Buffer.alloc(w*h*2)
  for(let i=0;i<a.length;i+=4)b.writeUInt16LE((a[i]>>3)<<11|(a[i+1]>>2)<<5|(a[i+2]>>3),i/2)
  blocks.push(b)
 }
@@ -28,15 +28,10 @@ function base(){
 }
 for(let max of [240,480,960,9000]){
  base()
- let rpm=max==9000,n=rpm?9:12,a=135
- for(let [end,c] of [[225,cyan],[315,amber],[405,red]]){
-  // Keep one channel zero in each idle color for the glyph coverage mask.
-  arc(240,240,193,a,end,c===cyan?'#006466':c===red?'#880016':'#886300',72)
-  arc(240,240,232,a,end,c,4)
-  arc(240,240,155,a,end,c,2)
-  arc(240,240,226,a,end,c+'99',3)
-  a=end
- }
+ let rpm=max==9000,n=rpm?9:12
+ arc(240,240,193,135,405,'#383c40',72)
+ arc(240,240,233,135,405,rpm?cyan:'#ffdf00',16/3)
+ arc(240,240,154,135,405,rpm?cyan:'#ffdf00',4)
  for(let i=0;i<=n*5;i++){
   let rad=(135+i*54/n)*Math.PI/180,u=Math.cos(rad),v=Math.sin(rad),major=i%5==0
   let r=major?203:214
@@ -44,7 +39,7 @@ for(let max of [240,480,960,9000]){
   let offset=i==0?5:i==n*5?-7:0
   if(major)text(String(rpm?i/5:i*max/(5*n)),240+181*Math.cos(rad+offset*.0174533),240+181*Math.sin(rad+offset*.0174533),rpm?36:26)
  }
- text(rpm?'RPM  ×  1000':'SPEED',240,133,19,rpm?amber:cyan)
+ text(rpm?'RPM  ×  1000':'SPEED',240,133,19,rpm?amber:'#cdd1d5')
  text('KM/H',240,323,25,white)
  line(164,365,316,365,'#394451',1)
  text('RPM',240,rpm?454:445,17,muted)
@@ -52,15 +47,26 @@ for(let max of [240,480,960,9000]){
 }
 const heat=g.createRadialGradient(240,347,1,240,347,358)
 heat.addColorStop(0,'#ffb300');heat.addColorStop(.36,'#a65300');heat.addColorStop(.65,'#522600');heat.addColorStop(1,'#190d01')
-rect(0,0,480,480,heat)
+// Keep the glow close to the horizon and out of the speed/unit field.
+g.save()
+g.translate(0,346);g.scale(1,.22);g.translate(0,-346)
+rect(0,346-346/.22,480,346/.22,heat)
+g.restore()
+rect(0,346,480,134,heat)
+// Shade the lower readouts before drawing text, lane edges and markings.
+const shade=g.createLinearGradient(0,346,0,460)
+shade.addColorStop(0,'#10090100')
+shade.addColorStop(.45,'#10090191')
+shade.addColorStop(1,'#100901cc')
+rect(0,346,480,134,shade)
 for(let i=0;i<4;i++){
- const x=i%2?408:72,y=i<2?34:397
+ const x=[72,350,72,408][i],y=i<2?34:397
  text(['RPM','水温 °C','电压 V','油量 %'][i],x,y,18,'#ffca54','CN')
 }
 text('KM/H',240,270,24,'#fff1be')
-let sky=g.createLinearGradient(0,290,0,346)
+let sky=g.createLinearGradient(0,326,0,346)
 sky.addColorStop(0,'#ffab0000');sky.addColorStop(1,'#ffbc00d0')
-rect(0,290,480,56,sky)
+rect(0,326,480,20,sky)
 function polygon(path,color){g.fillStyle=color;g.fill(new Path2D(path))}
 polygon('M211 346 L269 346 L365 480 L115 480Z','#301c05')
 for(let i=0;i<7;i++){
@@ -128,8 +134,28 @@ for(let y=0;y<480;y++)for(let x=0;x<480;x++){
 const offsets=Buffer.alloc(1081*4),points=Buffer.alloc(slices.flat().length*3)
 let pos=0
 slices.forEach((slice,i)=>{
- for(const point of slice){points.writeUIntLE(point,pos,3);pos+=3}
+ // Bits 19..22 identify plain grey pixels in each of the four dials.
+ // Bit 23 marks the extremal pixels needed for the dirty rectangle.
+ const pixels=slice.map(v=>v&0x3ffff)
+ const xs=pixels.map(p=>p%480),ys=pixels.map(p=>Math.floor(p/480))
+ const edges=[xs.indexOf(Math.min(...xs)),xs.indexOf(Math.max(...xs)),
+              ys.indexOf(Math.min(...ys)),ys.indexOf(Math.max(...ys))]
+ slice.forEach((point,j)=>{
+  for(let dial=0;dial<4;dial++)
+   if(blocks[dial].readUInt16LE(pixels[j]*2)===0x39e8)point|=1<<(19+dial)
+  if(edges.includes(j))point|=1<<23
+  points.writeUIntLE(point,pos,3);pos+=3
+ })
  offsets.writeUInt32LE(pos,(i+1)*4)
 })
 blocks.push(offsets,points)
+// Aligned RGB565 captions for the theme chooser, read directly from flash.
+blocks.push(Buffer.alloc((4-pos%4)%4))
+for(const [title,num] of [['金黄双环',1],['青色双环',1],['三色双环',2],['三色填充',3],
+                          ['琥珀车道',1],['青色车道',2],['赤红车道',3]]){
+ rect(0,0,152,64,'#151d29')
+ text(title,76,19,23,white,'CN')
+ text(num+' / 3   点按确认',76,48,15,'#b4c3d5','CN')
+ save(152,64)
+}
 fs.writeFileSync(__dirname+'/dash.bin',Buffer.concat(blocks))

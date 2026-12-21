@@ -21,10 +21,7 @@
 #define GPS_UI_Y(value) \
     ((int32_t)(((int64_t)GPS_SP_H_LV * (value) + GPS_UI_REFERENCE_H / 2) / GPS_UI_REFERENCE_H))
 
-#define GPS_COLOR_LV 0x00FF00
-#define GPS_WARNING_COLOR_LV 0xFFFF00
+#define GPS_COLOR_LV 0x00FFFF
 #define GPS_BG_COLOR_LV 0x000000
-
-#define GPS_FONT_LV app_font_22
 
 #endif

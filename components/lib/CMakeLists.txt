@@ -32,6 +32,7 @@ idf_component_register(
     "map/map-sd.cpp"
     "map/sd-browser.cpp"
     "map/map-ui.cpp"
+    "map/map-font-16.c"
     "map/osm-tiles.cpp"
 
     "lvgl/lvgl-display-init.cpp"

@@ -15,6 +15,12 @@
 #include "../refresh/refresh-data.h"
 #include "../lvgl/fps-monitor.h"
 #include "esp_err.h"
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_freertos_hooks.h"
+#include "../BATTERY/battery.h"
 #include "bsp/display.h"
 #include <stdio.h>
 #include <stdint.h>
@@ -24,8 +30,8 @@
 
 #include "../gps/gps-link-diag.h"
 #include "../gps/track-recorder.h"
-#define CONFIG_MENU_COUNT 20
-#define CONFIG_CATEGORY_COUNT 4
+#define CONFIG_MENU_COUNT 21
+#define CONFIG_CATEGORY_COUNT 5
 /* Center the selected row, with one well-spaced neighbour above and below. */
 #define CONFIG_MENU_GAP (CONFIG_SCREEN_H / 3)
 #define CONFIG_MENU_CENTER_Y (CONFIG_SCREEN_H / 2)
@@ -172,7 +178,8 @@ typedef enum {
     CONFIG_ACTIVE_BRIGHTNESS,
     CONFIG_ACTIVE_ROTATION,
     CONFIG_ACTIVE_WIFI,
-    CONFIG_ACTIVE_BLE
+    CONFIG_ACTIVE_BLE,
+    CONFIG_ACTIVE_STATUS
 } config_active_screen_t;
 
 static config_active_screen_t active_config_screen = CONFIG_ACTIVE_MAIN;
@@ -198,6 +205,8 @@ static void track_screen_update(lv_timer_t * timer);
 static void gyro_record_screen_init(void);
 static void alarm_screen_init(void);
 static void sd_browser_screen_init(void);
+static void status_screen_init(void);
+static lv_obj_t *status_screen;
 static void update_menu_selection(void);
 static void refresh_language_async(void * user_data);
 static void update_sound_volume_label(uint8_t volume);
@@ -228,6 +237,7 @@ static config_menu_item_t menu_items[CONFIG_MENU_COUNT] = {
     {I18N_MENU_ROTATION, LV_SYMBOL_REFRESH, 0x0284C7, 0x67E8F9, &rotation_screen, rotation_screen_init},
     {I18N_MENU_WIFI, LV_SYMBOL_WIFI, 0x0E7490, 0x67E8F9, &wifi_screen, wifi_screen_init},
     {I18N_MENU_BLE, LV_SYMBOL_BLUETOOTH, 0x2563EB, 0x93C5FD, &ble_screen, ble_screen_init},
+    {I18N_MENU_STATUS, LV_SYMBOL_LIST, 0x0E7490, 0x67E8F9, &status_screen, status_screen_init},
 };
 
 typedef struct {
@@ -238,13 +248,15 @@ typedef struct {
 } config_category_t;
 
 static const config_category_t categories[CONFIG_CATEGORY_COUNT] = {
-    {{I18N_MENU_SYSTEM, LV_SYMBOL_SETTINGS, 0x219653, 0, NULL, NULL},
+    {{I18N_MENU_SYSTEM, LV_SYMBOL_SETTINGS, 0x219653, 0, NULL, NULL},5,
+     {CONFIG_ACTIVE_LANGUAGE, CONFIG_ACTIVE_SOUND, CONFIG_ACTIVE_WIFI, CONFIG_ACTIVE_BLE, CONFIG_ACTIVE_STATUS}},
+    {{I18N_MENU_DISPLAY, LV_SYMBOL_IMAGE, 0x0E7490, 0, NULL, NULL},
 #if APP_BATTERY_ENABLED
-     8,
+     4,
 #else
-     7,
+     3,
 #endif
-     {CONFIG_ACTIVE_LANGUAGE, CONFIG_ACTIVE_SOUND, CONFIG_ACTIVE_BRIGHTNESS, CONFIG_ACTIVE_ROTATION, CONFIG_ACTIVE_WIFI, CONFIG_ACTIVE_BLE, CONFIG_ACTIVE_FPS_DISPLAY,
+     {CONFIG_ACTIVE_BRIGHTNESS, CONFIG_ACTIVE_ROTATION, CONFIG_ACTIVE_FPS_DISPLAY,
       CONFIG_ACTIVE_BATTERY_DISPLAY}},
     {{I18N_MENU_INSTRUMENTS, LV_SYMBOL_GPS, 0x2563EB, 0, NULL, NULL}, 5,
      {CONFIG_ACTIVE_UNIT, CONFIG_ACTIVE_SPEED_RANGE, CONFIG_ACTIVE_PRESSURE, CONFIG_ACTIVE_HEADING, CONFIG_ACTIVE_ALARM}},
@@ -1321,6 +1333,105 @@ static lv_obj_t * create_page_shell(lv_obj_t ** screen)
     add_top_return_hotspot(content);
     add_physical_left_return_hotspot(*screen, left_right_return_event);
     return content;
+}
+
+// Estimate task load from the fraction of ticks spent outside each idle task.
+// Only sample while this page is open. Each counter has a single ISR writer.
+typedef struct {
+    TaskHandle_t idle;
+    volatile uint32_t ticks, busy;
+    uint32_t last_ticks, last_busy;
+    bool registered;
+} cpu_sample_t;
+static DRAM_ATTR cpu_sample_t cpu_samples[configNUMBER_OF_CORES];
+static lv_timer_t *status_timer;
+static lv_obj_t *status_values[8], *status_names[8], *status_title;
+
+static void IRAM_ATTR status_tick(void)
+{
+    cpu_sample_t *s=&cpu_samples[xPortGetCoreID()];
+    if(xTaskGetCurrentTaskHandle()!=s->idle) s->busy++;
+    s->ticks++;
+}
+
+static void status_update(lv_timer_t *timer)
+{
+    for(int i=0;i<configNUMBER_OF_CORES;i++){
+        cpu_sample_t *s=&cpu_samples[i];
+        uint32_t ticks=s->ticks, busy=s->busy;
+        uint32_t elapsed=ticks-s->last_ticks, active=busy-s->last_busy;
+        s->last_ticks=ticks;
+        s->last_busy=busy;
+        if(timer && elapsed && s->registered)
+            lv_label_set_text_fmt(status_values[i],"%u%%",(unsigned)((LV_MIN(active,elapsed)*100+elapsed/2)/elapsed));
+        else lv_label_set_text(status_values[i],"--");
+    }
+    for(int i=0;i<2;i++){
+        uint32_t caps=MALLOC_CAP_8BIT | (i?MALLOC_CAP_SPIRAM:MALLOC_CAP_INTERNAL);
+        size_t total=heap_caps_get_total_size(caps), used=total-heap_caps_get_free_size(caps);
+        if(total) lv_label_set_text_fmt(status_values[i+2],"%u / %u KiB   %u%%",
+            (unsigned)(used/1024),(unsigned)(total/1024),(unsigned)((used*100+total/2)/total));
+        else lv_label_set_text(status_values[i+2],"--");
+    }
+    battery_status_t bat=battery_get_status();
+    if(bat.state==BATTERY_STATE_PRESENT_ESTIMATED)
+        lv_label_set_text_fmt(status_values[4],"%d.%03d V   %d%%",bat.voltage_mv/1000,bat.voltage_mv%1000,bat.percent);
+    else lv_label_set_text(status_values[4],bat.state==BATTERY_STATE_ABSENT?i18n_get(I18N_STATUS_ABSENT):"--");
+    lv_label_set_text(status_values[5],bat.external_power_known?
+        i18n_get(bat.external_power_present?I18N_STATUS_ON:I18N_STATUS_OFF):"--");
+    float volts=get_obd_adapter_voltage();
+    if(isfinite(volts)){
+        int tenths=(int)(volts*10+0.5f);
+        lv_label_set_text_fmt(status_values[6],"%d.%d V",tenths/10,tenths%10);
+    }else lv_label_set_text(status_values[6],"--");
+    unsigned sec=esp_timer_get_time()/1000000;
+    lv_label_set_text_fmt(status_values[7],"%02u:%02u:%02u",sec/3600,sec/60%60,sec%60);
+}
+
+static void status_event(lv_event_t *event)
+{
+    if(lv_event_get_target(event)!=status_screen) return;
+    lv_event_code_t code=lv_event_get_code(event);
+    if(code==LV_EVENT_SCREEN_LOAD_START){
+        const i18n_text_id_t names[]={I18N_STATUS_RAM,I18N_STATUS_BAT,I18N_STATUS_USB,I18N_STATUS_TIME};
+        const int rows[]={2,4,5,7};
+        lv_label_set_text(status_names[6],i18n_get_language()==I18N_LANGUAGE_ZH_CN?"OBD 电压":"OBD voltage");
+        lv_label_set_text(status_title,i18n_get(I18N_MENU_STATUS));
+        for(int i=0;i<4;i++) lv_label_set_text(status_names[rows[i]],i18n_get(names[i]));
+        for(int i=0;i<configNUMBER_OF_CORES;i++){
+            lv_label_set_text_fmt(status_names[i],"%s %d",i18n_get(I18N_STATUS_CPU),i);
+            cpu_sample_t *s=&cpu_samples[i];
+            s->idle=xTaskGetIdleTaskHandleForCore(i);
+            s->last_ticks=s->ticks;
+            s->last_busy=s->busy;
+            if(!s->registered) s->registered=esp_register_freertos_tick_hook_for_cpu(status_tick,i)==ESP_OK;
+        }
+        status_update(NULL);
+        if(!status_timer) status_timer=lv_timer_create(status_update,1000,NULL);
+    }else if(code==LV_EVENT_SCREEN_UNLOADED || code==LV_EVENT_DELETE){
+        if(status_timer){lv_timer_delete(status_timer);status_timer=NULL;}
+        for(int i=0;i<configNUMBER_OF_CORES;i++){
+            if(cpu_samples[i].registered) esp_deregister_freertos_tick_hook_for_cpu(status_tick,i);
+            cpu_samples[i].registered=false;
+        }
+    }
+}
+
+static void status_screen_init(void)
+{
+    lv_obj_t *page=create_page_shell(&status_screen);
+    status_title=create_calibration_text(page,"",80,39,CONFIG_SCREEN_W-160,44,0xffffff);
+    for(int i=0;i<8;i++){
+        int y=93+i*46;
+        status_names[i]=create_calibration_text(page,i==3?"PSRAM":"",26,y,156,39,0xb6c6d8);
+        status_values[i]=create_calibration_text(page,"--",184,y,CONFIG_SCREEN_W-210,39,0x00ffff);
+        lv_obj_set_style_text_font(status_names[i],&app_font_22,0);
+        lv_obj_set_style_text_font(status_values[i],&app_font_22,0);
+        lv_obj_set_style_text_align(status_names[i],LV_TEXT_ALIGN_LEFT,0);
+        lv_obj_set_style_text_align(status_values[i],LV_TEXT_ALIGN_RIGHT,0);
+    }
+    lv_obj_add_event_cb(status_screen,status_event,LV_EVENT_ALL,NULL);
+    enable_screen_right_return(page);
 }
 
 static void attitude_zero_update(lv_timer_t * timer)
