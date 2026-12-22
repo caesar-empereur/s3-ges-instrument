@@ -185,6 +185,13 @@ const char * const i18n_translations[][I18N_TEXT_COUNT] = {
         [I18N_OBD_HOLD] = "暂停",
         [I18N_OBD_RESUME] = "继续",
         [I18N_OBD_EMPTY] = "等待 OBD 报文",
+        [I18N_MENU_THEME] = "主题颜色",
+        [I18N_THEME_CYAN] = "青色",
+        [I18N_THEME_YELLOW] = "黄色",
+        [I18N_THEME_ORANGE] = "橙色",
+        [I18N_THEME_PINK] = "粉色",
+        [I18N_THEME_WHITE] = "白色",
+        [I18N_THEME_CLEAR] = "透明",
     },
     {
         [I18N_SYSTEM_INITIALIZING] = "Initializing, keep device level",
@@ -369,6 +376,13 @@ const char * const i18n_translations[][I18N_TEXT_COUNT] = {
         [I18N_OBD_HOLD] = "Pause",
         [I18N_OBD_RESUME] = "Live",
         [I18N_OBD_EMPTY] = "Waiting for OBD data",
+        [I18N_MENU_THEME] = "Theme color",
+        [I18N_THEME_CYAN] = "Cyan",
+        [I18N_THEME_YELLOW] = "Yellow",
+        [I18N_THEME_ORANGE] = "Orange",
+        [I18N_THEME_PINK] = "Pink",
+        [I18N_THEME_WHITE] = "White",
+        [I18N_THEME_CLEAR] = "Clear",
     },
 };
 

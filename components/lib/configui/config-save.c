@@ -17,6 +17,7 @@ static const char *const zero_keys[4]={CONFIG_ATTITUDE_ZERO_KEY,"zero_90","zero_
 static attitude_angles_t attitude_zero[4];
 static bool attitude_zero_set[4];
 static uint8_t rotation;
+static uint8_t menu_theme;
 static bool attitude_zero_valid(attitude_angles_t a)
 {
     return isfinite(a.roll) && isfinite(a.pitch) && isfinite(a.yaw)
@@ -58,7 +59,7 @@ static const char * const config_keys[CONFIG_SAVE_ITEM_COUNT] = {
     "rotation",
     "slope_on", "slope_pitch", "slope_roll", "speed_on", "speed_limit", "rpm_100",
     "rpm_on", "start_sound", "off_sound", "plug_sound", "map_sound", "fix_sound",
-    "speed_end", "rpm_end_100",
+    "speed_end", "rpm_end_100", "menu_theme",
 };
 
 static const char * const config_names[CONFIG_SAVE_ITEM_COUNT] = {
@@ -78,7 +79,7 @@ static const char * const config_names[CONFIG_SAVE_ITEM_COUNT] = {
     "rotation",
     "slope_on", "slope_pitch", "slope_roll", "speed_on", "speed_limit", "rpm_100",
     "rpm_on", "start_sound", "off_sound", "plug_sound", "map_sound", "fix_sound",
-    "speed_end", "rpm_end_100",
+    "speed_end", "rpm_end_100", "menu_theme",
 };
 
 uint8_t config_speed_unit = KNOT;
@@ -129,6 +130,7 @@ static uint8_t * config_value_ptr(config_save_item_t item)
             return &config_fps_display;
         case CONFIG_SAVE_BRIGHTNESS: return &display_brightness;
         case CONFIG_SAVE_ROTATION: return &rotation;
+        case CONFIG_SAVE_MENU_THEME: return &menu_theme;
         case CONFIG_SAVE_BATTERY_DISPLAY:
             return &battery_display;
         case CONFIG_SAVE_ATTITUDE_FUSION:
@@ -199,6 +201,7 @@ static bool config_value_is_valid(config_save_item_t item, uint8_t value)
         case CONFIG_SAVE_BEEP_VOLUME:
             return value <= CONFIG_BEEP_VOLUME_MAX;
         case CONFIG_SAVE_ROTATION: return value < 4;
+        case CONFIG_SAVE_MENU_THEME: return value < MENU_THEME_COUNT;
         case CONFIG_SAVE_BRIGHTNESS: return value >= BRIGHTNESS_MIN && value <= BRIGHTNESS_MAX;
         default:
             return false;

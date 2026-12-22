@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <string.h>
 
-enum class PageSlide { Left, Right, MenuUp };
+enum class PageSlide { Left, Right, MenuUp, MenuForward, MenuBack };
 
 // All coordinates are logical. Panel rotation is applied after composition.
 inline int slide_distance(int elapsed_ms, int duration_ms) {

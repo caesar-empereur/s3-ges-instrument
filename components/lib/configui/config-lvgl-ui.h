@@ -17,10 +17,6 @@
 /* Main menu colors. */
 #define CONFIG_MAIN_BG_COLOR                 0x000000
 #define CONFIG_MAIN_BG_OPA                   255
-#define CONFIG_MENU_ACTIVE_BG_COLOR          0x00AFC8
-#define CONFIG_MENU_ACTIVE_BG_OPA            235
-#define CONFIG_MENU_INACTIVE_BG_COLOR        0x7FF7FF
-#define CONFIG_MENU_INACTIVE_BG_OPA          92
 
 /* Child screen colors. */
 #define CONFIG_SUB_BG_COLOR                  0x000000

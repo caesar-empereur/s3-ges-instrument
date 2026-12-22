@@ -22,6 +22,8 @@ void display_power_animation(bool show, uint16_t degrees);
 extern "C" {
 #endif
 
+/* Call before changing menu rows or loading the destination screen. */
+void lvgl_menu_slide_begin(bool back);
 bool lvgl_set_screen_rotation(uint8_t turns);
 void lvgl_ignore_gfx_gesture_until_release(void);
 void lvgl_clear_and_refresh_screen(void);

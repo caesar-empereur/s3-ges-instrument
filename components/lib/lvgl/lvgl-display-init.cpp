@@ -1,6 +1,7 @@
 
 #include "lvgl-display-init.h"
 #include "touch_config.h"
+#include "menu-slide.h"
 #include "screen-rotation.h"
 #include <Arduino.h>
 #include <math.h>
@@ -186,7 +187,18 @@ static struct {
     bool captured;
     int64_t start;
     int count, revealed;
+    bool horizontal;
+    int64_t requested;
+    uint32_t transferred;
+    const char *source;
+    menu_slide::Image old_page,new_page;
 } slide;
+// In menus, retain the actual pixels sent to the panel. The other PSRAM
+// frame is available as two partial LVGL buffers until the next transition.
+static uint16_t *menu_cache;
+static uint16_t *other_frame(const uint16_t *current){
+    return current==async_buffers ? async_buffers+480*480 : async_buffers;
+}
 static esp_lcd_panel_handle_t panel;
 static SemaphoreHandle_t sent;
 static bool on_sent(esp_lcd_panel_io_handle_t,esp_lcd_panel_io_event_data_t*,void*)
@@ -205,6 +217,8 @@ struct PanelStrip {
     const uint16_t *pixels;
     bool final=false;
     int slide_distance_px=0;
+    uint16_t *cache=nullptr;
+    menu_slide::Image *scan=nullptr;
 };
 static QueueHandle_t strips;
 static void panel_submit(void *) {
@@ -281,6 +295,7 @@ static void stream_lvgl(const PanelStrip &area){
         if(n++) xSemaphoreTake(sent,portMAX_DELAY);
         PanelStrip strip{area.left,y,area.right,y+h,reinterpret_cast<uint16_t*>(out)};
         xQueueSend(strips,&strip,portMAX_DELAY);
+        if(area.cache) menu_slide::remember(area.cache,strip.pixels,area.left,y,width,h);
     }
     xSemaphoreTake(sent,portMAX_DELAY);
     // A subsequent LVGL wait can be seconds later when the view is idle.
@@ -303,7 +318,8 @@ static void stream_slide(int distance);
 static void panel_worker(void*){
     PanelStrip job;
     while(xQueueReceive(frames,&job,portMAX_DELAY)){
-        if(job.slide_distance_px) stream_slide(job.slide_distance_px);
+        if(job.scan) job.scan->scan(job.pixels);
+        else if(job.slide_distance_px) stream_slide(job.slide_distance_px);
         else if(job.right) stream_lvgl(job);
         else stream_frame(job.pixels);
         xSemaphoreGive(idle);
@@ -404,11 +420,12 @@ static void my_disp_flush(lv_display_t *disp,const lv_area_t *a,uint8_t *pixels)
         lv_display_flush_ready(disp);
         return;
     }
+    auto *cache=ges_show_type==0?menu_cache:nullptr;
     if(async_mode){
         // LVGL alternates buffers. Wait only when it has finished drawing
         // the next one, never at the end of the current list frame.
         queue_panel({a->x1,a->y1,a->x2+1,a->y2+1,reinterpret_cast<uint16_t*>(pixels),
-                     lv_display_flush_is_last(disp)});
+                     lv_display_flush_is_last(disp),0,cache});
         return;
     }
     block_start=esp_timer_get_time();
@@ -419,23 +436,37 @@ static void my_disp_flush(lv_display_t *disp,const lv_area_t *a,uint8_t *pixels)
     if(prepared_pixels!=pixels) lv_draw_sw_rgb565_swap(pixels,n);
     prepared_pixels=nullptr;
     ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(panel,a->x1,a->y1,a->x2+1,a->y2+1,pixels));
+    if(cache) menu_slide::remember(cache,reinterpret_cast<uint16_t*>(pixels),a->x1,a->y1,
+                                   a->x2-a->x1+1,a->y2-a->y1+1);
     // Complete the last transfer now, even if the next redraw is seconds away.
     if(last_block){
         wait_panel(disp);
         lv_display_flush_ready(disp);
     }
 }
+extern "C" void lvgl_menu_slide_begin(bool back){
+    if(ges_show_type==0 && !direct && menu_cache)
+        page_slide_begin(back?PageSlide::MenuBack:PageSlide::MenuForward);
+}
+
 void page_slide_begin(PageSlide direction){
     if(slide.from || !async_buffers || async_bytes!=480*960 || (direct && !last_direct_frame)) return;
-    // Render each snapshot once, directly into its own full-screen buffer.
+    slide.requested=esp_timer_get_time();
+    slide.horizontal=direction==PageSlide::MenuForward || direction==PageSlide::MenuBack;
+    // Finish all updates to the outgoing image before switching buffers.
     drain_panel();
     lv_display_flush_ready(lv_display);
     prepared_pixels=nullptr;
     async_mode=false;
-    slide.from=async_buffers;
-    slide.to=async_buffers+480*480;
     slide.direction=direction;
-    if(direction==PageSlide::MenuUp){
+    slide.from=slide.horizontal ? menu_cache : async_buffers;
+    slide.to=other_frame(slide.from);
+    menu_cache=nullptr;
+    if(slide.horizontal){
+        slide.source=configlvgl_page_title();
+        // Scan the old frame on CPU0 while LVGL prepares the destination on CPU1.
+        queue_panel({0,0,0,0,slide.from,false,0,nullptr,&slide.old_page});
+    }else if(direction==PageSlide::MenuUp){
         if(direct) memcpy(slide.from,last_direct_frame,480*960);
         else {
             lv_display_set_buffers(lv_display,slide.from,nullptr,async_bytes,LV_DISPLAY_RENDER_MODE_FULL);
@@ -452,17 +483,50 @@ void page_slide_commit(){
     lv_display_set_buffers(lv_display,normal_buffers[0],normal_buffers[1],
                            menu_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL);
     if(!slide.captured){
+        if(slide.horizontal) drain_panel();
         slide={};
         if(!direct) lv_obj_invalidate(lv_screen_active());
         return;
     }
     full_present=true;
-    lv_draw_sw_rgb565_swap(slide.to,480*480);
-    if(slide.direction==PageSlide::MenuUp) lv_draw_sw_rgb565_swap(slide.from,480*480);
+    if(slide.horizontal){
+        slide.new_page.prepare(slide.to);
+        drain_panel();
+    }else{
+        lv_draw_sw_rgb565_swap(slide.to,480*480);
+        if(slide.direction==PageSlide::MenuUp) lv_draw_sw_rgb565_swap(slide.from,480*480);
+    }
     slide.start=esp_timer_get_time();
 }
 
+static void stream_menu_change(int distance){
+    static_assert(rows==menu_slide::rows);
+    const bool back=slide.direction==PageSlide::MenuBack;
+    const menu_slide::View view{slide.from,slide.to,slide.old_page,slide.new_page,
+        menu_slide::pose(slide.revealed,back),menu_slide::pose(distance,back)};
+    int n=0;
+    for(int b=0;b<menu_slide::bands;b++){
+        uint32_t mask=view.damage(b);
+        while(mask){
+            int x;
+            int w=menu_slide::next_run(mask,x);
+            auto *out=dma[n&1];
+            view.copy(out,b*rows,x,w);
+            if(n++) xSemaphoreTake(sent,portMAX_DELAY);
+            PanelStrip strip{x,b*rows,x+w,(b+1)*rows,out};
+            xQueueSend(strips,&strip,portMAX_DELAY);
+            slide.transferred+=w*rows;
+        }
+    }
+    if(n) xSemaphoreTake(sent,portMAX_DELAY);
+    slide.revealed=distance;
+}
+
 static void stream_slide(int distance){
+    if(slide.horizontal){
+        stream_menu_change(distance);
+        return;
+    }
     if(slide.direction!=PageSlide::MenuUp){
         int n=0;
         while(slide.revealed<distance){
@@ -514,9 +578,16 @@ void display_power_animation(bool show, uint16_t degrees){
 bool page_slide_tick(){
     if(!slide.start) return false;
     const int64_t now=esp_timer_get_time();
-    const bool menu=slide.direction==PageSlide::MenuUp;
+    const bool menu=slide.direction==PageSlide::MenuUp || slide.horizontal;
     const int elapsed=(now-slide.start)/1000;
-    const int distance=menu ? slide_distance(elapsed+16,450) : reveal_next(elapsed,slide.revealed);
+    // Use fixed small steps for configuration pages. Never skip several
+    // positions when SPI or a radio task takes longer than one refresh.
+    if(slide.horizontal && now-slide.start < slide.count*16667){
+        vTaskDelay(1);
+        return true;
+    }
+    const int distance=slide.horizontal ? slide.count+1 :
+                       menu ? slide_distance(elapsed+16,450) : reveal_next(elapsed,slide.revealed);
     if(distance<=slide.revealed){
         vTaskDelay(1);
         return true;
@@ -529,12 +600,21 @@ bool page_slide_tick(){
         fps_monitor_frame_presented(esp_timer_get_time()-now);
         ++slide.count;
     }
-    if(distance==480){
-        ESP_LOGI("slide","direction=%d samples=%d columns=%d duration=%dms",int(slide.direction),
-                 slide.count,slide.revealed,int((esp_timer_get_time()-slide.start)/1000));
+    if(distance==(slide.horizontal?menu_slide::frame_count:480)){
+        if(slide.horizontal){
+            int total=(esp_timer_get_time()-slide.start)/1000;
+            ESP_LOGI("menu_slide","%s -> %s back=%d prep=%dms frames=%d draw=%dms pixel_load=%u%%",
+                slide.source,configlvgl_page_title(),
+                slide.direction==PageSlide::MenuBack,int((slide.start-slide.requested)/1000),
+                slide.count,total,unsigned(100*slide.transferred/(480*480*slide.count)));
+        }else{
+            ESP_LOGI("slide","direction=%d samples=%d columns=%d duration=%dms",int(slide.direction),
+                     slide.count,slide.revealed,int((esp_timer_get_time()-slide.start)/1000));
+        }
+        if(menu) menu_cache=slide.to;
         slide={};
     }
-    if(!menu) return true;
+    if(!menu || slide.horizontal) return true;
     // Pace short menu transfers at about 60 Hz.
     int wait_ms=16-int((esp_timer_get_time()-now)/1000);
     if(wait_ms>0) vTaskDelay(pdMS_TO_TICKS(wait_ms));
@@ -1268,13 +1348,18 @@ static void update_async_buffers(){
     if(!async_buffers || slide.from) return;
     bool active=!direct && (ges_show_type==7 ||
                              (ges_show_type==0 && configlvgl_list_visible()));
-    if(active==async_mode) return;
+    bool leaving=ges_show_type!=0 && menu_cache;
+    if(active==async_mode && !leaving) return;
     drain_panel();
     lv_display_flush_ready(lv_display);
     prepared_pixels=nullptr;
     async_mode=active;
-    if(active) lv_display_set_buffers(lv_display,async_buffers,async_buffers+async_bytes/2,
-                                      async_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL);
+    if(leaving) menu_cache=nullptr;
+    if(active){
+        auto *buffer=menu_cache?other_frame(menu_cache):async_buffers;
+        int bytes=menu_cache?async_bytes/2:async_bytes;
+        lv_display_set_buffers(lv_display,buffer,buffer+bytes/2,bytes,LV_DISPLAY_RENDER_MODE_PARTIAL);
+    }
     else lv_display_set_buffers(lv_display,normal_buffers[0],normal_buffers[1],
                                 menu_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL);
 }
