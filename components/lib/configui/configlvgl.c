@@ -133,7 +133,6 @@ static lv_timer_t * attitude_zero_timer;
 static lv_obj_t * menu_list;
 static lv_obj_t * menu_spacer;
 static lv_obj_t * menu_buttons[CONFIG_MENU_COUNT];
-static lv_obj_t * menu_icon_labels[CONFIG_MENU_COUNT];
 static lv_obj_t * menu_text_labels[CONFIG_MENU_COUNT];
 static bool menu_short_title[CONFIG_MENU_COUNT];
 static lv_obj_t * pressure_input;
@@ -372,44 +371,124 @@ static void update_menu_colors(int index)
     lv_obj_set_style_border_color(btn, lv_color_hex(active ? p->accent : p->selected), 0);
 }
 
-// Size the painted glyph, not the font line. Cache metrics once per menu level.
-static struct { int w, h; } icon_bounds[CONFIG_MENU_COUNT];
+// Reuse alpha masks across colours. Each visible row has at most 13 sizes,
+// allocated on demand in PSRAM. A level change can reuse the same storage.
+enum { ICON_MIN = 38, ICON_MAX = 62, ICON_STEPS = (ICON_MAX - ICON_MIN) / 2 + 1 };
+typedef struct {
+    lv_draw_buf_t mask;
+    uint32_t code;
+} menu_icon_cache_t;
 
-static void measure_menu_icon(int index, const char *symbol)
+static int menu_icon_size(int height)
 {
-    icon_bounds[index].w = icon_bounds[index].h = 48;
-    const uint8_t *s = (const uint8_t *)symbol;
-    // LVGL menu symbols are single three-byte UTF-8 private-use characters.
-    if((s[0] & 0xF0) != 0xE0 || !s[1] || !s[2]) return;
-    uint32_t code = ((s[0] & 15) << 12) | ((s[1] & 63) << 6) | (s[2] & 63);
-    lv_font_glyph_dsc_t glyph;
-    if(lv_font_get_glyph_dsc(&lv_font_montserrat_48, &glyph, code, 0)) {
-        if(glyph.box_w && glyph.box_h) {
-            icon_bounds[index].w = glyph.box_w;
-            icon_bounds[index].h = glyph.box_h;
-        }
-        lv_font_glyph_release_draw_data(&glyph);
-    }
+    return LV_CLAMP(ICON_MIN, 2 * ((height * 55 + 100) / 200), ICON_MAX);
 }
 
-static void position_menu_icon(int index, int height)
+static int menu_title_x(int height)
 {
-    lv_obj_t *icon = menu_icon_labels[index];
-    int size = (height * 4 + 2) / 5;
-    if(visible_menu_item(index)->title_id == I18N_MENU_DISPLAY) {
-        int dot = size * 3 / 5;
-        int stroke = size / 14;
-        lv_obj_set_size(icon, dot, dot);
-        lv_obj_set_style_outline_width(icon, stroke, 0);
-        lv_obj_set_style_outline_pad(icon, (size - dot) / 2 - stroke, 0);
-        lv_obj_set_x(icon, (height - dot) / 2);
+    return 18 + height * 3 / 4;
+}
+
+static const lv_draw_buf_t *menu_icon_mask(int row, const char *symbol, int size)
+{
+    static menu_icon_cache_t cache[CONFIG_CATEGORY_COUNT][ICON_STEPS];
+    const uint8_t *s = (const uint8_t *)symbol;
+    if(row >= CONFIG_CATEGORY_COUNT || (s[0] & 0xF0) != 0xE0 || !s[1] || !s[2]) return NULL;
+    uint32_t code = ((s[0] & 15) << 12) | ((s[1] & 63) << 6) | (s[2] & 63);
+    menu_icon_cache_t *entry = &cache[row][(size - ICON_MIN) / 2];
+    if(entry->code == code) return &entry->mask;
+
+    // Decode only on a cache miss. All menu symbols fit in 64 x 52.
+    static uint32_t scratch[64 * 52 / 4];
+    lv_font_glyph_dsc_t glyph;
+    if(!lv_font_get_glyph_dsc(&lv_font_montserrat_48, &glyph, code, 0)) return NULL;
+    int w = glyph.box_w, h = glyph.box_h;
+    lv_draw_buf_t src;
+    bool ok = w > 1 && h > 1 &&
+        lv_draw_buf_init(&src, w, h, LV_COLOR_FORMAT_A8, 0, scratch, sizeof(scratch)) == LV_RESULT_OK &&
+        lv_font_get_glyph_bitmap(&glyph, &src) == &src;
+    lv_font_glyph_release_draw_data(&glyph);
+    if(!ok) return NULL;
+
+    int max_w = size * 4 / 3;
+    int width = LV_MIN(max_w, (size * w + h / 2) / h);
+    uint32_t bytes = lv_draw_buf_width_to_stride(max_w, LV_COLOR_FORMAT_A8) * size;
+    uint8_t *buf = entry->mask.data;
+    if(!buf) buf = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if(!buf) return NULL;
+    lv_draw_buf_init(&entry->mask, width, size, LV_COLOR_FORMAT_A8, 0, buf, bytes);
+
+    // Bilinear resampling, with column coordinates shared by all scanlines.
+    uint16_t columns[ICON_MAX * 4 / 3];
+    for(int x = 0; x < width; x++) columns[x] = x * (w - 1) * 256 / (width - 1);
+    for(int y = 0; y < size; y++) {
+        int v = y * (h - 1) * 256 / (size - 1);
+        const uint8_t *top = src.data + (v >> 8) * src.header.stride;
+        const uint8_t *bottom = y == size - 1 ? top : top + src.header.stride;
+        int fy = v & 255;
+        uint8_t *dst = buf + y * entry->mask.header.stride;
+        for(int x = 0; x < width; x++) {
+            int i = columns[x] >> 8, fx = columns[x] & 255;
+            int j = i + (x < width - 1);
+            int a = top[i] * (256 - fx) + top[j] * fx;
+            int b = bottom[i] * (256 - fx) + bottom[j] * fx;
+            dst[x] = (a * (256 - fy) + b * fy + 32768) >> 16;
+        }
+    }
+    entry->code = code;
+    return &entry->mask;
+}
+
+static void draw_menu_icon(lv_event_t *event)
+{
+    int index = (int)(intptr_t)lv_event_get_user_data(event);
+    if(index >= visible_menu_count()) return;
+    const config_menu_item_t *item = visible_menu_item(index);
+    lv_layer_t *layer = lv_event_get_layer(event);
+    lv_area_t card;
+    lv_obj_get_coords(menu_buttons[index], &card);
+    int height = lv_area_get_height(&card);
+    int size = menu_icon_size(height);
+    int cx = card.x1 + menu_title_x(height) / 2;
+    int cy = card.y1 + height / 2;
+    lv_color_t ink = lv_color_hex(item->icon_color);
+    if(palettes[config_save_get(CONFIG_SAVE_MENU_THEME)].name == I18N_THEME_WHITE)
+        ink = lv_color_darken(ink, 150);
+    lv_area_t area = {cx - size/2, cy - size/2, cx + size/2 - 1, cy + size/2 - 1};
+    if(item->title_id == I18N_MENU_DISPLAY) {
+        lv_draw_rect_dsc_t ring;
+        lv_draw_rect_dsc_init(&ring);
+        ring.radius = LV_RADIUS_CIRCLE;
+        ring.bg_opa = LV_OPA_TRANSP;
+        ring.border_width = size / 12;
+        ring.border_color = ink;
+        lv_draw_rect(layer, &ring, &area);
+        lv_area_increase(&area, -size/5, -size/5);
+        ring.bg_opa = LV_OPA_COVER;
+        ring.bg_color = ink;
+        ring.border_width = 0;
+        lv_draw_rect(layer, &ring, &area);
+        return;
+    }
+    const lv_draw_buf_t *mask = menu_icon_mask(index, item->icon, size);
+    if(mask) {
+        lv_draw_image_dsc_t img;
+        lv_draw_image_dsc_init(&img);
+        img.src = mask;
+        img.recolor = ink;
+        area.x1 = cx - mask->header.w / 2;
+        area.x2 = area.x1 + mask->header.w - 1;
+        lv_draw_image(layer, &img, &area);
     } else {
-        // Bound wide shapes (battery, Wi-Fi) to the icon slot, clear of the title.
-        int sy = (size * 256 + icon_bounds[index].h / 2) / icon_bounds[index].h;
-        int sx = LV_MIN(sy, (height - 12) * 256 / icon_bounds[index].w);
-        lv_obj_set_style_transform_scale_x(icon, sx, 0);
-        lv_obj_set_style_transform_scale_y(icon, sy, 0);
-        lv_obj_set_x(icon, (height - 64) / 2);
+        // Preserve an unscaled symbol if PSRAM is exhausted.
+        lv_draw_label_dsc_t label;
+        lv_draw_label_dsc_init(&label);
+        label.font = &lv_font_montserrat_40;
+        label.text = item->icon;
+        label.color = ink;
+        label.align = LV_TEXT_ALIGN_CENTER;
+        area = (lv_area_t){cx-28, cy-label.font->line_height/2, cx+27, card.y2};
+        lv_draw_label(layer, &label, &area);
     }
 }
 
@@ -430,38 +509,12 @@ static void apply_menu_style(int index)
     // Selection is indicated by size and color without a blurred shadow.
     lv_obj_set_style_shadow_width(btn, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
 
-    lv_obj_t * icon = menu_icon_labels[index];
-    const config_menu_item_t *item = visible_menu_item(index);
-    bool display = item->title_id == I18N_MENU_DISPLAY;
     bool light = palettes[config_save_get(CONFIG_SAVE_MENU_THEME)].name == I18N_THEME_WHITE;
-    lv_color_t ink = lv_color_hex(item->icon_color);
-    if(light) ink = lv_color_darken(ink, 150);
-    lv_obj_set_style_text_color(icon, ink, 0);
-    lv_obj_set_style_text_opa(icon, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_font(icon, &lv_font_montserrat_48, 0);
-    lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_bg_opa(icon, display ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-    if(display) {
-        lv_obj_set_style_radius(icon, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(icon, ink, 0);
-        lv_obj_set_style_transform_scale_x(icon, 256, 0);
-        lv_obj_set_style_transform_scale_y(icon, 256, 0);
-        lv_obj_set_style_outline_color(icon, ink, 0);
-    } else {
-        lv_obj_set_style_outline_width(icon, 0, 0);
-        lv_obj_set_style_radius(icon, 0, 0);
-        lv_obj_set_size(icon, 64, lv_font_montserrat_48.line_height);
-        lv_obj_set_style_transform_pivot_x(icon, 32, 0);
-        lv_obj_set_style_transform_pivot_y(icon, lv_font_montserrat_48.line_height / 2, 0);
-    }
-    lv_obj_set_align(icon, LV_ALIGN_LEFT_MID);
-    position_menu_icon(index, height);
-
     lv_obj_t * label = menu_text_labels[index];
     lv_obj_set_style_text_font(label, config_font(), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_text_color(label, lv_color_hex(light ? 0x101C2B : 0xFFFFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_text_opa(label, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
-    int label_x = height + 6;
+    int label_x = menu_title_x(height);
     lv_obj_set_width(label, menu_short_title[index] ? LV_SIZE_CONTENT : width - label_x - 10);
     lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -543,8 +596,7 @@ static void update_menu_selection(void)
         lv_obj_set_size(btn, w, h);
         lv_obj_set_pos(btn, (CONFIG_MENU_VIEW_W - w) / 2, CONFIG_MENU_CENTER_Y + i * CONFIG_MENU_GAP - h / 2);
         lv_obj_set_style_radius(btn, 26 + 8 * t / CONFIG_MENU_GAP, 0);
-        position_menu_icon(i, h);
-        int x = h + 6;
+        int x = menu_title_x(h);
         if(!menu_short_title[i]) lv_obj_set_width(menu_text_labels[i], w - x - 10);
         lv_obj_set_x(menu_text_labels[i], x);
     }
@@ -2543,14 +2595,12 @@ static void show_menu_level(int category)
         }
         lv_obj_remove_flag(menu_buttons[i], LV_OBJ_FLAG_HIDDEN);
         const config_menu_item_t * item = visible_menu_item(i);
-        measure_menu_icon(i, item->icon);
-        lv_label_set_text(menu_icon_labels[i], item->icon);
         const char *title=i18n_get(item->title_id);
         // Most labels fit even the smallest card. Their glyph layout is
         // independent of card size. Retain circular scrolling for long titles.
         lv_point_t text_size;
         lv_text_get_size(&text_size,title,config_font(),0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
-        menu_short_title[i]=text_size.x<=CONFIG_MENU_INACTIVE_W-CONFIG_MENU_INACTIVE_H-16;
+        menu_short_title[i]=text_size.x<=CONFIG_MENU_INACTIVE_W-menu_title_x(CONFIG_MENU_INACTIVE_H)-10;
         lv_label_set_text(menu_text_labels[i], title);
         apply_menu_style(i);
     }
@@ -2588,12 +2638,7 @@ static void main_screen_init(void)
         lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(btn, main_menu_click_event, LV_EVENT_ALL, (void *)(intptr_t)i);
 
-        // The card paints first. Its children stay opaque, even when pressed.
-        lv_obj_t * icon = lv_label_create(btn);
-        lv_obj_remove_style_all(icon);
-        lv_obj_set_style_opa(icon, LV_OPA_COVER, 0);
-        menu_icon_labels[i] = icon;
-
+        lv_obj_add_event_cb(btn, draw_menu_icon, LV_EVENT_DRAW_MAIN, (void *)(intptr_t)i);
         lv_obj_t * label = lv_label_create(btn);
         menu_text_labels[i] = label;
     }
