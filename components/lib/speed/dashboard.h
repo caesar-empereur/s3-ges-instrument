@@ -18,7 +18,7 @@ struct Frame {
     }
 };
 inline Frame compose(int index,float speed,const obd::Sample &s,uint32_t now,time_t utc,
-                     int speed_limit=120,int rpm_limit=7000){
+                     int speed_limit=120,int rpm_limit=3000){
     using namespace obd;
     Frame f{index};
     auto value=[&](Metric i){return s.get(i,now);};
@@ -27,16 +27,18 @@ inline Frame compose(int index,float speed,const obd::Sample &s,uint32_t now,tim
         else strcpy(f.field[i],"--");
     };
     float rpm=value(Rpm),temp=value(Coolant),volts=value(Volts);
+    // Only the text is rounded. Keep needle motion and alarm thresholds precise.
+    const float display_rpm=std::round(rpm/100.f)*100.f;
     if(speed<0) speed=NAN;
     if(index<=4){
         bool tach=index==3;
         float main=tach?rpm:speed;
         put(0,speed);
-        put(1,rpm);
+        put(1,display_rpm);
         if(index==4){
             put(2,temp);put(3,volts,1);put(4,value(Fuel));
         }else if(std::isfinite(main)){
-            float max=tach?9000.f:float(240<<index);
+            float max=tach?7000.f:float(240<<index);
             f.needle=std::clamp(int(main*1080/max+.5f),0,1080);
         }
     }else if(index==5){
@@ -57,7 +59,7 @@ inline Frame compose(int index,float speed,const obd::Sample &s,uint32_t now,tim
         int valid=0;
         for(int i=0;i<Count;i++) if(i!=Volts && std::isfinite(value(Metric(i)))) valid++;
         put(3,s.online?float(valid):NAN);put(4,value(Codes));
-        put(5,speed);put(6,volts,1);put(7,temp);put(8,rpm);
+        put(5,speed);put(6,volts,1);put(7,temp);put(8,display_rpm);
         f.alarm=(speed>=speed_limit?32:0)|(volts<11.8f?64:0)|(temp>=105?128:0)|(rpm>=rpm_limit?256:0);
     }
     return f;
@@ -109,7 +111,11 @@ inline void background(uint16_t *out,const uint16_t *base,const Frame &f,int x,i
             int p=row*480+col;
             unsigned a=f.index==3?(base[p]&31):(base[p]>>11);
             if(a<2) continue;
-            unsigned c=f.theme==2?0xb8bcbf:zones[dx<dy?0:dx> -dy?2:1];
+            // Cross products with the 3000 and 6000 RPM rays (250.714 and
+            // 366.429 degrees). The speedometer retains three equal arcs.
+            int zone=f.index==3 ? (94388*dx<33028*dy ? 0 : 99371*dy>11196*dx ? 2 : 1)
+                                : (dx<dy?0:dx> -dy?2:1);
+            unsigned c=f.theme==2?0xb8bcbf:zones[zone];
             out[p]=color((((c>>16)*a/31)<<16)|((((c>>8)&255)*a/31)<<8)|((c&255)*a/31));
         }
     }
@@ -221,7 +227,7 @@ inline void render(uint16_t *out,const uint8_t *assets,const Frame &f,
         const unsigned plain=1u<<(19+f.index);
         const int tip=marker(f.needle);
         for(int i=first;i<end;i++){
-            int zone=i/360;
+            int zone=f.index==3 ? (i<463?0:i<926?1:2) : i/360;
             int distance=f.needle-i;
             unsigned strength=std::clamp((trail-distance)*256/(trail-head),0,256);
             int delta=abs(2*i+1-2*tip);

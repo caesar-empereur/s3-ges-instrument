@@ -7,7 +7,7 @@
 typedef struct {
     voice_id_t id;
     unsigned level;
-    unsigned angle_period_ms; // Zero selects the speed/RPM timer.
+    unsigned period_ms;
 } alert_t;
 
 static inline alert_t angle_alert(bool car,float pitch,float roll,float p_limit,float r_limit)
@@ -25,7 +25,7 @@ static inline alert_t angle_alert(bool car,float pitch,float roll,float p_limit,
     float excess=fmaxf(p,r);
     // Ramp pulse rate with the larger threshold excursion, not time spent tilted.
     float x=fminf(1.f,excess/(car?20.f:40.f));
-    out.angle_period_ms=10u*(unsigned)(90.f/(1.f+3.f*x+6.f*x*x)+.5f);
+    out.period_ms=10u*(unsigned)(90.f/(1.f+3.f*x+6.f*x*x)+.5f);
     float step=car?5:10;
     if(excess>=2*step) out.level=3;
     else if(excess>=step) out.level=2;
@@ -35,33 +35,30 @@ static inline alert_t angle_alert(bool car,float pitch,float roll,float p_limit,
     return out;
 }
 
-static inline alert_t drive_alert(float kmh,float rpm,int speed_limit,int rpm_limit,bool tach)
+typedef struct { int start, end; } drive_range_t;
+
+static inline alert_t drive_stage(float value, drive_range_t range, int step, voice_id_t id)
 {
-    unsigned speed=0,rev=0;
-    if(speed_limit && isfinite(kmh) && kmh>=speed_limit)
-        speed=kmh>=speed_limit+20?3:kmh>=speed_limit+10?2:1;
-    if(rpm_limit && isfinite(rpm) && rpm>=rpm_limit)
-        rev=rpm>=rpm_limit+1000?3:rpm>=rpm_limit+500?2:1;
     alert_t out={VOICE_NONE,0,0};
-    if(rev>speed || (rev && rev==speed && tach)){
-        out.id=VOICE_RPM;
-        out.level=rev;
-    } else if(speed){
-        out.id=VOICE_SPEED;
-        out.level=speed;
-    }
+    if(!range.start || range.end<=range.start || !isfinite(value) || value<range.start) return out;
+    // Partial final steps reach maximum urgency at the selected endpoint.
+    unsigned last=(range.end-range.start+step-1)/step;
+    unsigned stage=value>=range.end ? last : (unsigned)(value-range.start)/step;
+    float fraction=(float)stage/last;
+    out.id=id;
+    out.level=1+stage;
+    out.period_ms=10u*(unsigned)(90.f/(1.f+2.f*fraction+7.f*fraction*fraction)+.5f);
     return out;
 }
 
-static inline unsigned alert_period(alert_t a,unsigned elapsed_ms)
+static inline alert_t drive_alert(float kmh,float rpm,drive_range_t speed_range,drive_range_t rpm_range,bool tach)
 {
-    if(a.angle_period_ms) return a.angle_period_ms;
-    unsigned level=a.level;
-    // Begin with spaced pulses, then tighten the spacing if the condition persists.
-    const unsigned interval[]={0,850,500,280,145};
-    if(level<3 && elapsed_ms>=3000) ++level;
-    if(level<3 && elapsed_ms>=6500) ++level;
-    return interval[level];
+    alert_t speed=drive_stage(kmh,speed_range,20,VOICE_SPEED);
+    alert_t rev=drive_stage(rpm,rpm_range,1000,VOICE_RPM);
+    if(!speed.id) return rev;
+    if(!rev.id) return speed;
+    // Compare actual urgency because the two configured spans can differ.
+    return rev.period_ms<speed.period_ms || (rev.period_ms==speed.period_ms && tach) ? rev : speed;
 }
 
 static inline unsigned pulse_duration(unsigned period_ms)

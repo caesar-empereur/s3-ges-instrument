@@ -122,30 +122,44 @@ int main(){
         fwrite(frame,1,sizeof frame,out);
     }
     fclose(out);
-    assert(dashboard::compose(3,129,s,200,0).needle==495);
+    assert(dashboard::compose(3,129,s,200,0).needle==636);
     assert(dashboard::compose(0,240,s,200,0).needle==1080);
     assert(dashboard::compose(0,-1,s,200,0).needle==-1);
-    assert(dashboard::compose(6,129,s,200,0).alarm==32);
+    assert(dashboard::compose(6,129,s,200,0).alarm==288);
+    for(int page:{0,1,2,3,4,6}){
+        int field=page==6?8:1;
+        s.value[obd::Rpm]=3149.75f;
+        assert(!strcmp(dashboard::compose(page,129,s,200,0).field[field],"3100"));
+        s.value[obd::Rpm]=3150;
+        assert(!strcmp(dashboard::compose(page,129,s,200,0).field[field],"3200"));
+        assert(!strcmp(dashboard::compose(page,129,s,4000,0).field[field],"--"));
+    }
+    s.value[obd::Rpm]=2999;
+    assert(!(dashboard::compose(6,129,s,200,0).alarm&256));
     s.value[obd::Rpm]=7000;
     s.value[obd::Volts]=11.7;
     s.value[obd::Coolant]=105;
     assert(dashboard::compose(6,120,s,200,0).alarm==480);
     assert((dashboard::compose(6,120,s,200,0,130,9000).alarm & (32|256))==0);
-    assert(dashboard::compose(3,129,s,200,0).needle==840);
+    assert(dashboard::compose(3,129,s,200,0).needle==1080);
     s.value[obd::Rpm]=3000;
-    assert(dashboard::compose(3,129,s,200,0).needle==360);
+    assert(dashboard::compose(3,129,s,200,0).needle==463);
     s.value[obd::Rpm]=6000;
-    assert(dashboard::compose(3,129,s,200,0).needle==720);
-    assert(!(dashboard::compose(6,129,s,200,0).alarm&256));
+    assert(dashboard::compose(3,129,s,200,0).needle==926);
+    assert(dashboard::compose(6,129,s,200,0).alarm&256);
+    s.value[obd::Rpm]=8000;
+    auto over=dashboard::compose(3,129,s,200,0);
+    assert(over.needle==1080 && !strcmp(over.field[1],"8000"));
+    s.value[obd::Rpm]=6000;
     for(int index:{0,1,2,3}){
         auto dial=dashboard::compose(index,0,s,200,0);
         for(int theme:{0,1,2}){
             dial.theme=theme;
             dial.needle=0;
             dashboard::render(frame,assets,dial);
-            for(int d:{224,226,314,316}){
+            for(int d:{224,226,249,252,314,316,365,368}){
                 unsigned ink=theme==0?(index==3?dashboard::CYAN:0xffdf00):
-                             theme==1?dashboard::zones[(d-135)/90]:0xb8bcbf;
+                             theme==1?dashboard::zones[index==3?(d<251?0:d<367?1:2):(d-135)/90]:0xb8bcbf;
                 double a=d*3.141592653589793/180;
                 for(int r:{154,233}){
                     int p=int(240+r*sin(a))*480+int(240+r*cos(a));
@@ -178,7 +192,7 @@ int main(){
                     assert(frame[p]==base);
                     continue;
                 }
-                unsigned expected=dashboard::zones[(degrees-135)/90];
+                unsigned expected=dashboard::zones[index==3?(degrees<251?0:degrees<367?1:2):(degrees-135)/90];
                 dial.needle=1080;
                 dashboard::render(frame,assets,dial);
                 assert(frame[p]==dashboard::color(expected));
@@ -192,8 +206,8 @@ int main(){
     for(int page=0;page<=4;page++){
         auto prior=dashboard::compose(page,-1,{},200,0);
         dashboard::render(incremental,assets,prior); memcpy(frame,incremental,sizeof frame);
-        for(int theme:{0,1,2,0}) for(int tick:{0,1,7,44,45,180,359,360,449,450,540,719,720,735,840,900,1079,1080,540,14,0,-1}){
-            s.value[obd::Rpm]=tick*9000.f/1080;
+        for(int theme:{0,1,2,0}) for(int tick:{0,1,7,44,45,180,359,360,449,450,462,463,464,540,719,720,735,840,900,925,926,927,1079,1080,540,14,0,-1}){
+            s.value[obd::Rpm]=tick*7000.f/1080;
             float speed=tick*float(page<3?240<<page:240)/1080;
             auto f=dashboard::compose(page,speed,tick<0?obd::Sample{}:s,200,0);
             if(page==4) f.road=(tick+1)%256;

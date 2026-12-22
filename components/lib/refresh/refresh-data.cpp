@@ -271,8 +271,10 @@ static void update_sounds(alert_t warning,uint32_t now)
         float speed=sample.get(obd::Speed,stamp);
         if(!isfinite(speed) && gps_data_ref.speed_valid) speed=gps_data_ref.speed_mps*3.6f;
         warning=drive_alert(speed,sample.get(obd::Rpm,stamp),
-            config_save_get(CONFIG_SAVE_SPEED_ENABLE)?config_save_get(CONFIG_SAVE_SPEED_LIMIT):0,
-            config_save_get(CONFIG_SAVE_RPM_ENABLE)?100*config_save_get(CONFIG_SAVE_RPM_HUNDREDS):0,page==9);
+            {config_save_get(CONFIG_SAVE_SPEED_ENABLE)?config_save_get(CONFIG_SAVE_SPEED_LIMIT):0,
+             config_save_get(CONFIG_SAVE_SPEED_END)},
+            {config_save_get(CONFIG_SAVE_RPM_ENABLE)?100*config_save_get(CONFIG_SAVE_RPM_HUNDREDS):0,
+             100*config_save_get(CONFIG_SAVE_RPM_END_HUNDREDS)},page==9);
     }
     // Filter short spikes and reversals without delaying loss of valid data.
     if(entered || !warning.id) stable={};

@@ -113,8 +113,9 @@ static lv_obj_t * gps_link_raw_label;
 static lv_timer_t * gps_link_timer;
 
 enum { AIR, SLOPE, DRIVE, POWER_AUDIO, MAP_AUDIO, GROUP_COUNT };
-static lv_obj_t *alarm_pages[GROUP_COUNT], *controls[GROUP_COUNT][4];
-static const int control_count[GROUP_COUNT]={3,3,4,3,2};
+static lv_obj_t *alarm_pages[GROUP_COUNT], *controls[GROUP_COUNT][6];
+static const int control_count[GROUP_COUNT]={3,3,6,3,2};
+static lv_obj_t *drive_sliders[2];
 static lv_obj_t * sd_browser_screen;
 static lv_obj_t *limit_labels[CONFIG_SAVE_ITEM_COUNT];
 
@@ -265,8 +266,8 @@ typedef struct {
 } config_category_t;
 
 static const config_category_t categories[CONFIG_CATEGORY_COUNT] = {
-    {{I18N_MENU_SYSTEM, LV_SYMBOL_SETTINGS, 0x219653, 0, NULL, NULL},5,
-     {CONFIG_ACTIVE_LANGUAGE, CONFIG_ACTIVE_SOUND, CONFIG_ACTIVE_WIFI, CONFIG_ACTIVE_BLE, CONFIG_ACTIVE_STATUS}},
+    {{I18N_MENU_SYSTEM, LV_SYMBOL_SETTINGS, 0x219653, 0, NULL, NULL},4,
+     {CONFIG_ACTIVE_LANGUAGE, CONFIG_ACTIVE_WIFI, CONFIG_ACTIVE_BLE, CONFIG_ACTIVE_STATUS}},
     {{I18N_MENU_DISPLAY, LV_SYMBOL_IMAGE, 0x0E7490, 0, NULL, NULL},
 #if APP_BATTERY_ENABLED
      4,
@@ -275,7 +276,7 @@ static const config_category_t categories[CONFIG_CATEGORY_COUNT] = {
 #endif
      {CONFIG_ACTIVE_BRIGHTNESS, CONFIG_ACTIVE_ROTATION, CONFIG_ACTIVE_FPS_DISPLAY,
       CONFIG_ACTIVE_BATTERY_DISPLAY}},
-    {{I18N_VOICE_MENU, LV_SYMBOL_VOLUME_MAX, 0xB45309, 0, NULL, NULL}, 6,
+    {{I18N_MENU_SOUND_SETTINGS, LV_SYMBOL_VOLUME_MAX, 0xB45309, 0, NULL, NULL}, 6,
      {CONFIG_ACTIVE_SOUND, CONFIG_ACTIVE_POWER_AUDIO, CONFIG_ACTIVE_ALARM, CONFIG_ACTIVE_SLOPE,
       CONFIG_ACTIVE_DRIVE, CONFIG_ACTIVE_MAP_AUDIO}},
     {{I18N_MENU_INSTRUMENTS, LV_SYMBOL_GPS, 0x2563EB, 0, NULL, NULL}, 4,
@@ -1024,6 +1025,13 @@ static void adjust_focused_config_value(int direction)
         if(lv_obj_check_type(ctl,&lv_switch_class)) {
             lv_obj_set_state(ctl,LV_STATE_CHECKED,!lv_obj_has_state(ctl,LV_STATE_CHECKED));
             lv_obj_send_event(ctl,LV_EVENT_VALUE_CHANGED,NULL);
+        } else if(alarm_group()==DRIVE){
+            lv_obj_t *range=drive_sliders[selected_child_control/3];
+            if(selected_child_control%3==1)
+                lv_slider_set_start_value(range,lv_slider_get_left_value(range)+direction,LV_ANIM_OFF);
+            else lv_slider_set_value(range,lv_slider_get_value(range)+direction,LV_ANIM_OFF);
+            lv_obj_send_event(range,LV_EVENT_RELEASED,NULL);
+            audio_beep_play();
         } else {
             lv_slider_set_value(ctl,lv_slider_get_value(ctl)+direction,LV_ANIM_OFF);
             lv_obj_send_event(ctl,LV_EVENT_RELEASED,NULL);
@@ -2113,16 +2121,13 @@ static void setting_slider_label(config_save_item_t item, int value)
         i18n_text_id_t id = I18N_PITCH_LIMIT_FMT;
         if(item==CONFIG_SAVE_ROLL_LIMIT) id=I18N_ROLL_LIMIT_FMT;
         if(item==CONFIG_SAVE_SLOPE_ROLL) id=I18N_ALARM_SIDE_FMT;
-        if(item==CONFIG_SAVE_SPEED_LIMIT) id=I18N_ALARM_SPEED_FMT;
-        if(item==CONFIG_SAVE_RPM_HUNDREDS) id=I18N_ALARM_RPM_FMT;
-        lv_label_set_text_fmt(limit_labels[item],i18n_get(id),
-                              (unsigned)value*(item==CONFIG_SAVE_RPM_HUNDREDS ? 100 : 5));
+        lv_label_set_text_fmt(limit_labels[item],i18n_get(id),(unsigned)value*5);
     }
 }
 
 static int slider_step(config_save_item_t item)
 {
-    return item==CONFIG_SAVE_TRACK_INTERVAL || item==CONFIG_SAVE_RPM_HUNDREDS ? 1 : 5;
+    return item==CONFIG_SAVE_TRACK_INTERVAL ? 1 : 5;
 }
 
 static void setting_slider_event(lv_event_t * e)
@@ -2150,8 +2155,6 @@ static lv_obj_t * create_setting_slider(lv_obj_t * page, int y, config_save_item
     lv_obj_set_size(slider, CONFIG_SCREEN_W - 180, 18);
     lv_obj_set_style_pad_ver(slider, 18, LV_PART_KNOB);
     lv_slider_set_range(slider, 0, item == CONFIG_SAVE_TRACK_INTERVAL ? CONFIG_TRACK_INTERVAL_COUNT - 1 : 9);
-    if(item==CONFIG_SAVE_SPEED_LIMIT) lv_slider_set_range(slider,4,48);
-    if(item==CONFIG_SAVE_RPM_HUNDREDS) lv_slider_set_range(slider,10,90);
     int value = config_save_get(item);
     value /= slider_step(item);
     lv_slider_set_value(slider, value, LV_ANIM_OFF);
@@ -2197,6 +2200,58 @@ static lv_obj_t *limit_control(lv_obj_t *page,int y,config_save_item_t key)
     return create_setting_slider(page,y+56,key);
 }
 
+// Touch drags either knob. The hardware keys focus the two numeric values
+// separately, using the same range validation and release-to-save path.
+static void drive_range_event(lv_event_t *e)
+{
+    lv_event_code_t code=lv_event_get_code(e);
+    if(code!=LV_EVENT_VALUE_CHANGED && code!=LV_EVENT_RELEASED && code!=LV_EVENT_PRESS_LOST) return;
+    bool rpm=(intptr_t)lv_event_get_user_data(e)!=0;
+    lv_obj_t *slider=lv_event_get_target(e);
+    config_save_item_t start=rpm?CONFIG_SAVE_RPM_HUNDREDS:CONFIG_SAVE_SPEED_LIMIT;
+    config_save_item_t end=rpm?CONFIG_SAVE_RPM_END_HUNDREDS:CONFIG_SAVE_SPEED_END;
+    int scale=rpm?1:5, gap=rpm?10:4;
+    int saved_lo=config_save_get(start)/scale, saved_hi=config_save_get(end)/scale;
+    int lo=lv_slider_get_left_value(slider), hi=lv_slider_get_value(slider);
+    if(hi-lo<gap){
+        if(lo!=saved_lo) lo=hi-gap;
+        else hi=lo+gap;
+    }
+    if(code!=LV_EVENT_VALUE_CHANGED){
+        if(lo!=saved_lo && !config_save_set(start,lo*scale)) lo=saved_lo;
+        if(hi!=saved_hi && !config_save_set(end,hi*scale)) hi=saved_hi;
+    }
+    lv_slider_set_value(slider,hi,LV_ANIM_OFF);
+    lv_slider_set_start_value(slider,lo,LV_ANIM_OFF);
+    lv_obj_t **label=controls[DRIVE]+(rpm?4:1);
+    const char *fmt=rpm?"%d RPM":"%d km/h";
+    lv_label_set_text_fmt(label[0],fmt,lo*(rpm?100:5));
+    lv_label_set_text_fmt(label[1],fmt,hi*(rpm?100:5));
+}
+
+static void drive_range_create(lv_obj_t *page,int y,bool rpm)
+{
+    lv_obj_t **label=controls[DRIVE]+(rpm?4:1);
+    for(int i=0;i<2;i++){
+        label[i]=create_calibration_text(page,"",77+188*i,y,138,32,i?0xFFB340:0x00FFFF);
+        lv_obj_set_style_text_font(label[i],&lv_font_montserrat_22,0);
+    }
+    create_calibration_text(page,"-",222,y-4,36,36,0xCBD5E1);
+    lv_obj_t *slider=drive_sliders[rpm]=lv_slider_create(page);
+    lv_obj_set_pos(slider,90,y+56);
+    lv_obj_set_size(slider,300,14);
+    lv_obj_set_style_pad_all(slider,6,LV_PART_KNOB);
+    lv_obj_set_ext_click_area(slider,16);
+    lv_slider_set_mode(slider,LV_SLIDER_MODE_RANGE);
+    lv_slider_set_range(slider,rpm?10:4,rpm?70:48);
+    lv_slider_set_value(slider,rpm?config_save_get(CONFIG_SAVE_RPM_END_HUNDREDS):
+                                   config_save_get(CONFIG_SAVE_SPEED_END)/5,LV_ANIM_OFF);
+    lv_slider_set_start_value(slider,rpm?config_save_get(CONFIG_SAVE_RPM_HUNDREDS):
+                                         config_save_get(CONFIG_SAVE_SPEED_LIMIT)/5,LV_ANIM_OFF);
+    lv_obj_add_event_cb(slider,drive_range_event,LV_EVENT_ALL,(void *)(intptr_t)rpm);
+    lv_obj_send_event(slider,LV_EVENT_VALUE_CHANGED,NULL);
+}
+
 static void alarm_screen_init(void)
 {
     const i18n_text_id_t titles[]={I18N_ALARM_AIR,I18N_ALARM_CAR,I18N_ALARM_DRIVE,I18N_VOICE_SYSTEM,I18N_VOICE_MAP};
@@ -2210,9 +2265,9 @@ static void alarm_screen_init(void)
             c[2]=limit_control(page,290,g==AIR?CONFIG_SAVE_ROLL_LIMIT:CONFIG_SAVE_SLOPE_ROLL);
         } else if(g==DRIVE){
             c[0]=alert_switch(page,95,I18N_VOICE_SPEED,CONFIG_SAVE_SPEED_ENABLE);
-            c[1]=limit_control(page,146,CONFIG_SAVE_SPEED_LIMIT);
-            c[2]=alert_switch(page,257,I18N_VOICE_RPM,CONFIG_SAVE_RPM_ENABLE);
-            c[3]=limit_control(page,310,CONFIG_SAVE_RPM_HUNDREDS);
+            drive_range_create(page,146,false);
+            c[3]=alert_switch(page,257,I18N_VOICE_RPM,CONFIG_SAVE_RPM_ENABLE);
+            drive_range_create(page,310,true);
         } else if(g==POWER_AUDIO){
             c[0]=alert_switch(page,125,I18N_VOICE_START,CONFIG_SAVE_START_SOUND);
             c[1]=alert_switch(page,219,I18N_VOICE_OFF,CONFIG_SAVE_OFF_SOUND);
@@ -2224,6 +2279,8 @@ static void alarm_screen_init(void)
         }
         add_left_return_hotspot(page);
         enable_screen_right_return(page);
+        if(g==DRIVE) for(int i=0;i<2;i++)
+            lv_obj_remove_flag(drive_sliders[i],LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
     }
 }
 

@@ -26,9 +26,9 @@ function base(){
  gr.addColorStop(0,'#131a25');gr.addColorStop(1,'#010306')
  rect(0,0,480,480,gr)
 }
-for(let max of [240,480,960,9000]){
+for(let max of [240,480,960,7000]){
  base()
- let rpm=max==9000,n=rpm?9:12
+ let rpm=max==7000,n=rpm?7:12
  arc(240,240,193,135,405,'#383c40',72)
  arc(240,240,233,135,405,rpm?cyan:'#ffdf00',16/3)
  arc(240,240,154,135,405,rpm?cyan:'#ffdf00',4)

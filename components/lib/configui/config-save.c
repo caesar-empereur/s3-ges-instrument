@@ -58,6 +58,7 @@ static const char * const config_keys[CONFIG_SAVE_ITEM_COUNT] = {
     "rotation",
     "slope_on", "slope_pitch", "slope_roll", "speed_on", "speed_limit", "rpm_100",
     "rpm_on", "start_sound", "off_sound", "plug_sound", "map_sound", "fix_sound",
+    "speed_end", "rpm_end_100",
 };
 
 static const char * const config_names[CONFIG_SAVE_ITEM_COUNT] = {
@@ -77,6 +78,7 @@ static const char * const config_names[CONFIG_SAVE_ITEM_COUNT] = {
     "rotation",
     "slope_on", "slope_pitch", "slope_roll", "speed_on", "speed_limit", "rpm_100",
     "rpm_on", "start_sound", "off_sound", "plug_sound", "map_sound", "fix_sound",
+    "speed_end", "rpm_end_100",
 };
 
 uint8_t config_speed_unit = KNOT;
@@ -93,7 +95,8 @@ uint8_t config_speed_range = CONFIG_SPEED_RANGE_DEFAULT;
 static uint8_t heading_source = HEADING_MAGNETIC;
 static uint8_t slope_enable = 1, slope_pitch = 20, slope_roll = 20;
 static uint8_t rpm_enable=1, start_sound=1, off_sound=1, plug_sound=1, map_sound=1, fix_sound=1;
-static uint8_t speed_enable = 1, speed_limit = 120, rpm_hundreds = 70;
+static uint8_t speed_enable = 1, speed_limit = 120, rpm_hundreds = 30;
+static uint8_t speed_end = 200, rpm_end_hundreds = 70;
 static uint8_t pitch_limit = 45;
 static uint8_t alarm_enable = 1; // Preserve the previous enabled behaviour on upgrade.
 static uint8_t roll_limit = 45;
@@ -143,6 +146,8 @@ static uint8_t * config_value_ptr(config_save_item_t item)
         case CONFIG_SAVE_SLOPE_PITCH: return &slope_pitch;
         case CONFIG_SAVE_SLOPE_ROLL: return &slope_roll;
         case CONFIG_SAVE_SPEED_ENABLE: return &speed_enable;
+        case CONFIG_SAVE_SPEED_END: return &speed_end;
+        case CONFIG_SAVE_RPM_END_HUNDREDS: return &rpm_end_hundreds;
         case CONFIG_SAVE_SPEED_LIMIT: return &speed_limit;
         case CONFIG_SAVE_RPM_HUNDREDS: return &rpm_hundreds;
         case CONFIG_SAVE_PITCH_LIMIT: return &pitch_limit;
@@ -180,8 +185,10 @@ static bool config_value_is_valid(config_save_item_t item, uint8_t value)
             return value <= 1;
         case CONFIG_SAVE_SPEED_RANGE:
             return value <= SPEED_RANGE_960;
-        case CONFIG_SAVE_SPEED_LIMIT: return value>=20 && value<=240 && value%5==0;
-        case CONFIG_SAVE_RPM_HUNDREDS: return value>=10 && value<=90;
+        case CONFIG_SAVE_SPEED_LIMIT: return value>=20 && value<=220 && value%5==0;
+        case CONFIG_SAVE_SPEED_END: return value>=40 && value<=240 && value%5==0;
+        case CONFIG_SAVE_RPM_END_HUNDREDS: return value>=20 && value<=70;
+        case CONFIG_SAVE_RPM_HUNDREDS: return value>=10 && value<=60;
         case CONFIG_SAVE_SLOPE_PITCH:
         case CONFIG_SAVE_SLOPE_ROLL:
         case CONFIG_SAVE_PITCH_LIMIT:
@@ -229,6 +236,10 @@ void config_save_init(void)
             *config_value_ptr((config_save_item_t)item) = saved_value;
         }
     }
+
+    // Old firmware only stored a start threshold. Keep compatible settings.
+    if(speed_end<speed_limit+20) speed_end=speed_limit+20;
+    if(rpm_end_hundreds<rpm_hundreds+10) rpm_end_hundreds=rpm_hundreds+10;
 
     attitude_angles_t saved_zero;
     size_t zero_size=sizeof(saved_zero);

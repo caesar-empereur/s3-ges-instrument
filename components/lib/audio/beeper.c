@@ -167,12 +167,12 @@ static void audio_worker(void *unused){
                 pulse(mono,1650,ms-130,70,3600);
             }
             if(alarm){
-                int period=alert_period(r.alarm,ms);
+                int period=r.alarm.period_ms;
                 if(ms==0 || ms-last_pulse>=period){
                     last_pulse=ms;
                     // Latch each pulse so a moving sensor cannot change pitch mid-wave.
                     tone_ms=pulse_duration(period);
-                    tone_hz=1250+220*r.alarm.level;
+                    tone_hz=1250+220*(r.alarm.level>5?5:r.alarm.level);
                 }
                 pulse(mono,tone_hz,ms-last_pulse,tone_ms,reader.n<reader.length?1800:3800);
             }
