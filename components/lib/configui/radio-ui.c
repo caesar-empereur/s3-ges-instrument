@@ -118,9 +118,17 @@ static void editor(void){
 static void overview(void){
     lv_obj_t *title=text(root,ble?T(MENU_BLE):T(MENU_WIFI),60,28,360,0xFFFFFF);
     lv_obj_set_style_text_font(title,&app_font_28,0);
-    hint=text(root,i18n_get(view.status),12,89,456,view.connected?0x42F5B6:0x71DFFF);
+    char message[112];
+    const char *status=i18n_get(view.status);
+    if(!ble && view.wifi_reason){
+        snprintf(message,sizeof message,"%s (%u)",status,(unsigned)view.wifi_reason);
+        status=message;
+    }
+    bool failed=!ble && !view.busy && !view.connected &&
+                view.status!=I18N_RAD_OFF && view.status!=I18N_RAD_READY;
+    hint=text(root,status,12,89,456,view.connected?0x42F5B6:failed?0xFFAD78:0x71DFFF);
     if(!view.enabled) {
-        if(view.status==I18N_RAD_ERROR)
+        if(failed || view.status==I18N_RAD_ERROR)
             button(root,T(RAD_SCAN),112,208,256,65,0x036D88,action,RADIO_ENABLE);
         return;
     }
@@ -142,7 +150,7 @@ static void overview(void){
         return;
     }
     if(ble) text(root,"S3-Instrument",12,141,290,0xF0F6FF);
-    else text(root,view.status==I18N_RAD_WAIT?view.peer:"2.4 GHz",12,141,290,0xF0F6FF);
+    else text(root,(view.status==I18N_RAD_WAIT || view.status==I18N_WIFI_DHCP)?view.peer:"2.4 GHz",12,141,290,0xF0F6FF);
     if(!view.busy) button(root,T(RAD_SCAN),311,130,142,54,0x036D88,action,RADIO_SCAN);
     if(view.busy || !view.count) return;
     lv_obj_t *list=lv_obj_create(root);

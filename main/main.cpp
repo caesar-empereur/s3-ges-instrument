@@ -23,6 +23,8 @@ static void system_up_bar_anim_cb(void * bar, int32_t value) {
     lv_bar_set_value(static_cast<lv_obj_t *>(bar), value, LV_ANIM_OFF);
 }
 
+// Set to true to restore the logo animation before the progress bar.
+static constexpr bool SHOW_BRAND_SPLASH = false;
 
 void system_up_ui_lvgl(){
     constexpr int32_t PROGRESS_MAX = 1000;
@@ -56,7 +58,7 @@ void system_up_ui_lvgl(){
     lv_obj_set_style_bg_opa(system_up_bar, LV_OPA_COVER, LV_PART_INDICATOR);
 
     lv_screen_load(system_up_screen);
-    brand_splash_delete();
+    if (SHOW_BRAND_SPLASH) brand_splash_delete();
     lv_refr_now(NULL);
     delay(80);
 
@@ -103,7 +105,7 @@ void setup() {
 #if APP_BEEPER_ENABLED
     if(config_save_get(CONFIG_SAVE_START_SOUND)) beeper_system(VOICE_START);
 #endif
-    brand_splash_show();
+    if (SHOW_BRAND_SPLASH) brand_splash_show();
     system_up_ui_lvgl();
     show_gesture();
     button_init();

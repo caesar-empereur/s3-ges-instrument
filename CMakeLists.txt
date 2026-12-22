@@ -21,6 +21,30 @@ add_compile_options(-Wno-maybe-uninitialized)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-overloaded-virtual")
 project(s3-ges-instrument)
 
+# Keep the CO5300 dark until the application has cleared its display RAM.
+# Patch only the build copy of the Waveshare BSP, never the managed package.
+idf_component_get_property(amoled_bsp waveshare__esp32_s3_touch_amoled_2_16 COMPONENT_LIB)
+idf_component_get_property(amoled_dir waveshare__esp32_s3_touch_amoled_2_16 COMPONENT_DIR)
+set(bsp_source "${amoled_dir}/esp32_s3_touch_amoled_2_16.c")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${bsp_source}")
+file(READ "${bsp_source}" bsp_code)
+function(replace_panel_init original replacement)
+    string(FIND "${bsp_code}" "${original}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Waveshare panel init changed. Review the black-screen startup sequence.")
+    endif()
+    string(REPLACE "${original}" "${replacement}" updated "${bsp_code}")
+    set(bsp_code "${updated}" PARENT_SCOPE)
+endfunction()
+replace_panel_init("{0x51, (uint8_t[]){0xFF}, 1, 0}," "{0x51, (uint8_t[]){0x00}, 1, 0},")
+replace_panel_init("{0x29, (uint8_t[]){0x00}, 0, 600}," "")
+replace_panel_init("esp_lcd_panel_disp_on_off(panel_handle, true);" "")
+set(dark_bsp "${CMAKE_BINARY_DIR}/amoled_dark_boot.c")
+file(CONFIGURE OUTPUT "${dark_bsp}" CONTENT "${bsp_code}" @ONLY)
+get_target_property(bsp_sources ${amoled_bsp} SOURCES)
+list(FILTER bsp_sources EXCLUDE REGEX "esp32_s3_touch_amoled_2_16[.]c$")
+set_property(TARGET ${amoled_bsp} PROPERTY SOURCES ${bsp_sources} "${dark_bsp}")
+
 # The generated ELF placeholder inherits every component include directory.
 # Keep its compiler command within the Windows CreateProcess limit.
 if(CMAKE_HOST_WIN32)

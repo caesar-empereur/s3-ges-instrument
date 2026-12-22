@@ -15,6 +15,7 @@ typedef struct {
 typedef struct {
     i18n_text_id_t status;
     bool enabled, busy, connected;
+    uint8_t wifi_reason;  // ESP-IDF disconnect reason, zero for local status
     char peer[40], ip[20], mac[18];
     int count;
     radio_device_t list[RADIO_MAX];

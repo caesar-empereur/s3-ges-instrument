@@ -182,9 +182,11 @@ void flight_recorder_init()
 {
 #if FLIGHT_RECORDER_ENABLED
     if(records) return;
-    // The 128-sample backlog is never used by an ISR. Reserve internal RAM for SD DMA.
-    records = xQueueCreateWithCaps(128, sizeof(Record), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if(records && xTaskCreate(worker, "flight_log", 6144, nullptr, 1, nullptr) == pdPASS) return;
+    // Like the GPX worker, this task only writes to SD. Keep its stack and
+    // queue in PSRAM so Wi-Fi management frames can still allocate DMA RAM.
+    constexpr auto caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    records = xQueueCreateWithCaps(128, sizeof(Record), caps);
+    if(records && xTaskCreateWithCaps(worker, "flight_log", 6144, nullptr, 1, nullptr, caps) == pdPASS) return;
     if(records) { vQueueDeleteWithCaps(records); records = nullptr; }
     portENTER_CRITICAL(&lock);
     status.task_error = true;

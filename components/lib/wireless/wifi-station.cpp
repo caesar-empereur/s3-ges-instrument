@@ -64,8 +64,38 @@ void store_profile(){
     wipe(&p,sizeof p);
     wipe(&old,sizeof old);
 }
+constexpr uint32_t dma_caps=MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+
+static i18n_text_id_t disconnect_status(uint8_t reason, bool was_online, size_t largest_dma) {
+    // A small block is a warning, not proof of the cause. Limit this hint
+    // to stages that require allocating management frames.
+    if(!was_online && largest_dma < 512 &&
+       (reason==WIFI_REASON_AUTH_EXPIRE || reason==WIFI_REASON_ASSOC_EXPIRE ||
+        reason==WIFI_REASON_NO_AP_FOUND || reason==WIFI_REASON_ASSOC_FAIL))
+        return I18N_WIFI_DMA_LOW;
+    switch(reason) {
+        case WIFI_REASON_NO_AP_FOUND: return I18N_WIFI_NO_AP;
+        case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+        case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD: return I18N_RAD_UNSUPPORTED;
+        case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD:
+        case WIFI_REASON_BEACON_TIMEOUT: return I18N_WIFI_SIGNAL;
+        case WIFI_REASON_AUTH_EXPIRE: return I18N_WIFI_AUTH_TIMEOUT;
+        case WIFI_REASON_AUTH_FAIL: return I18N_WIFI_AUTH_FAILED;
+        case WIFI_REASON_ASSOC_EXPIRE: return I18N_WIFI_ASSOC_TIMEOUT;
+        case WIFI_REASON_ASSOC_FAIL: return I18N_WIFI_ASSOC_FAILED;
+        case WIFI_REASON_ASSOC_TOOMANY: return I18N_WIFI_FULL;
+        case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+        case WIFI_REASON_HANDSHAKE_TIMEOUT: return I18N_WIFI_HANDSHAKE;
+        default: return was_online ? I18N_WIFI_LOST : I18N_WIFI_FAILED;
+    }
+}
+
 void wifi_event(void *, esp_event_base_t base, int32_t id, void *arg) {
-    if(base==IP_EVENT && id==IP_EVENT_STA_GOT_IP) {
+    if(base==WIFI_EVENT && id==WIFI_EVENT_STA_CONNECTED) {
+        wifi.edit([](auto &s){
+            if(s.busy && s.peer[0]) s.status=I18N_WIFI_DHCP;
+        });
+    } else if(base==IP_EVENT && id==IP_EVENT_STA_GOT_IP) {
         auto *e=(ip_event_got_ip_t *)arg;
         // The dashboard clock also needs time before the map is opened.
         if(!esp_sntp_enabled()){
@@ -81,18 +111,23 @@ void wifi_event(void *, esp_event_base_t base, int32_t id, void *arg) {
             s.busy=false;
             s.status=I18N_RAD_ONLINE;
         });
-        ESP_LOGI("wireless","Wi-Fi obtained IP");
+        ESP_LOGI("wireless","Wi-Fi obtained IP, DMA free=%u largest=%u",
+                 (unsigned)heap_caps_get_free_size(dma_caps),
+                 (unsigned)heap_caps_get_largest_free_block(dma_caps));
         save_pending=true;
     } else if(base==WIFI_EVENT && id==WIFI_EVENT_STA_DISCONNECTED) {
         auto *e=(wifi_event_sta_disconnected_t *)arg;
-        deadline=0;
-        wifi.edit([](auto &s){
+        const size_t largest=heap_caps_get_largest_free_block(dma_caps);
+        wifi.edit([&](auto &s){
             if(!s.enabled || !s.peer[0]) return;
-            s.status=s.connected ? I18N_RAD_READY : I18N_RAD_AUTH;
+            deadline=0;
+            s.wifi_reason=e->reason;
+            s.status=disconnect_status(e->reason,s.connected,largest);
             s.ip[0]=s.peer[0]=0;
             s.connected=s.busy=false;
         });
-        ESP_LOGW("wireless","Wi-Fi disconnected reason=%u",e->reason);
+        ESP_LOGW("wireless","Wi-Fi disconnected reason=%u DMA free=%u largest=%u",
+                 e->reason,(unsigned)heap_caps_get_free_size(dma_caps),(unsigned)largest);
     }
 }
 esp_err_t init_wifi() {
@@ -112,9 +147,11 @@ esp_err_t init_wifi() {
     if(rc!=ESP_OK) return rc;
     rc=esp_wifi_set_storage(WIFI_STORAGE_RAM);
     if(rc==ESP_OK) rc=esp_wifi_set_mode(WIFI_MODE_STA);
+    if(rc==ESP_OK) rc=esp_event_handler_register(WIFI_EVENT,WIFI_EVENT_STA_CONNECTED,wifi_event,nullptr);
     if(rc==ESP_OK) rc=esp_event_handler_register(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,wifi_event,nullptr);
     if(rc==ESP_OK) rc=esp_event_handler_register(IP_EVENT,IP_EVENT_STA_GOT_IP,wifi_event,nullptr);
     if(rc!=ESP_OK) {
+        esp_event_handler_unregister(WIFI_EVENT,WIFI_EVENT_STA_CONNECTED,wifi_event);
         esp_event_handler_unregister(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,wifi_event);
         esp_wifi_deinit();
         return rc;
@@ -154,6 +191,7 @@ esp_err_t scan_wifi() {
     return rc;
 }
 esp_err_t run_wifi(const Request &r) {
+    wifi.edit([](auto &s){s.wifi_reason=0;});
     if(r.op==RADIO_DISABLE || r.op==RADIO_DROP) {
         deadline=0;
         if(started) {
@@ -218,7 +256,14 @@ void worker(void *) {
                 if(rc!=ESP_OK) {
                     deadline=0;
                     ESP_LOGE("wireless","Wi-Fi: %s",esp_err_to_name(rc));
-                    wifi.edit([](auto &s){s.busy=false;s.status=I18N_RAD_ERROR;});
+                    wifi.edit([&](auto &s){
+                        s.busy=false;
+                        if(!s.connected) s.peer[0]=0;
+                        s.status=rc==ESP_ERR_NO_MEM ? I18N_WIFI_NO_MEM :
+                                 !started ? I18N_WIFI_INIT_FAILED :
+                                 req.op==RADIO_SCAN || req.op==RADIO_ENABLE ? I18N_WIFI_SCAN_FAILED :
+                                 I18N_WIFI_FAILED;
+                    });
                 }
             }
             wipe(packet,sizeof *packet);
@@ -230,9 +275,16 @@ void worker(void *) {
         }
         ble_tick();
         auto end=deadline.load();
-        if(end && (int32_t)(radio_ms()-end)>0 && deadline.compare_exchange_strong(end,0)){
-            esp_wifi_disconnect();
-            wifi.edit([](auto &s){s.busy=false;s.status=I18N_RAD_AUTH;s.peer[0]=0;});
+        if(end && (int32_t)(radio_ms()-end)>0){
+            bool expired=false;
+            wifi.edit([&](auto &s){
+                if(!s.busy || !s.peer[0] || !deadline.compare_exchange_strong(end,0)) return;
+                s.status=s.status==I18N_WIFI_DHCP ? I18N_WIFI_DHCP_TIMEOUT : I18N_WIFI_TIMEOUT;
+                s.busy=false;
+                s.peer[0]=0; // Ignore the disconnect generated by this timeout.
+                expired=true;
+            });
+            if(expired) esp_wifi_disconnect();
         }
     }
 }

@@ -92,8 +92,9 @@ static void wifi_screen_init(void);
 static void ble_screen_init(void);
 static lv_obj_t * rotation_screen;
 static lv_obj_t * theme_screen;
-static lv_obj_t * theme_cards[MENU_THEME_COUNT];
-static lv_obj_t * theme_checks[MENU_THEME_COUNT];
+enum { MENU_THEME_OPTIONS = 4 };
+static lv_obj_t * theme_cards[MENU_THEME_OPTIONS];
+static lv_obj_t * theme_checks[MENU_THEME_OPTIONS];
 static lv_obj_t * rotation_list;
 static lv_obj_t * brightness_screen;
 static lv_obj_t * brightness_slider;
@@ -345,30 +346,42 @@ static lv_obj_t * create_label(lv_obj_t * parent, const char * text, uint32_t co
     return label;
 }
 
-// Stored indices are persistent. Keep the foreground independent of the card tint.
+// Keep the original NVS IDs even when options are removed from the picker.
 typedef struct {
     i18n_text_id_t name;
     uint32_t selected, idle, accent;
+    uint8_t saved_id;
 } menu_palette_t;
 
 static const menu_palette_t palettes[] = {
-    {I18N_THEME_CYAN,   0x005365, 0x102F37, 0x38E9FA},
-    {I18N_THEME_YELLOW, 0x604B07, 0x322B10, 0xFFDA38},
-    {I18N_THEME_ORANGE, 0x77330B, 0x391F10, 0xFF8C38},
-    {I18N_THEME_PINK,   0x70204B, 0x34172A, 0xFF77BD},
-    {I18N_THEME_WHITE,  0xFFFFFF, 0xCBD4DE, 0x50647C},
-    {I18N_THEME_CLEAR,  0xFFFFFF, 0xFFFFFF, 0xFFFFFF},
+    {I18N_THEME_CYAN,   0x005365, 0x102F37, 0x38E9FA, 0},
+    {I18N_THEME_ORANGE, 0x77330B, 0x391F10, 0xFF8C38, 2},
+    {I18N_THEME_WHITE,  0xFFFFFF, 0xCBD4DE, 0x50647C, 4},
+    {I18N_THEME_CLEAR,  0x303439, 0x222529, 0x595F66, 5},
 };
-_Static_assert(sizeof(palettes) / sizeof(palettes[0]) == MENU_THEME_COUNT, "Check theme indices");
+_Static_assert(sizeof(palettes) / sizeof(palettes[0]) == MENU_THEME_OPTIONS, "Check theme indices");
+
+static int theme_index(void)
+{
+    uint8_t saved = config_save_get(CONFIG_SAVE_MENU_THEME);
+    for(int i = 0; i < MENU_THEME_OPTIONS; ++i)
+        if(palettes[i].saved_id == saved) return i;
+    return 0; // Retired yellow and pink settings use cyan.
+}
+
+static uint32_t menu_background(void)
+{
+    return palettes[theme_index()].name == I18N_THEME_CLEAR ? 0x141619 : CONFIG_MAIN_BG_COLOR;
+}
 
 static void update_menu_colors(int index)
 {
     lv_obj_t *btn = menu_buttons[index];
-    const menu_palette_t *p = &palettes[config_save_get(CONFIG_SAVE_MENU_THEME)];
+    const menu_palette_t *p = &palettes[theme_index()];
     bool active = index == selected_menu;
-    lv_obj_set_style_bg_opa(btn, p->name == I18N_THEME_CLEAR ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(btn, lv_color_hex(active ? p->selected : p->idle), 0);
-    lv_obj_set_style_border_width(btn, active ? 2 : 1, 0);
+    lv_obj_set_style_border_width(btn, active && p->name != I18N_THEME_CLEAR ? 2 : 1, 0);
     lv_obj_set_style_border_color(btn, lv_color_hex(active ? p->accent : p->selected), 0);
 }
 
@@ -459,7 +472,7 @@ static void draw_menu_icon(lv_event_t *event)
     int cx = card.x1 + menu_title_x(height) / 2;
     int cy = card.y1 + height / 2;
     lv_color_t ink = lv_color_hex(item->icon_color);
-    if(palettes[config_save_get(CONFIG_SAVE_MENU_THEME)].name == I18N_THEME_WHITE)
+    if(palettes[theme_index()].name == I18N_THEME_WHITE)
         ink = lv_color_darken(ink, 150);
     lv_area_t area = {cx - size/2, cy - size/2, cx + size/2 - 1, cy + size/2 - 1};
     if(item->title_id == I18N_MENU_DISPLAY) {
@@ -516,7 +529,7 @@ static void apply_menu_style(int index)
     // Selection is indicated by size and color without a blurred shadow.
     lv_obj_set_style_shadow_width(btn, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
 
-    bool light = palettes[config_save_get(CONFIG_SAVE_MENU_THEME)].name == I18N_THEME_WHITE;
+    bool light = palettes[theme_index()].name == I18N_THEME_WHITE;
     lv_obj_t * label = menu_text_labels[index];
     lv_obj_set_style_text_font(label, config_font(), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_text_color(label, lv_color_hex(light ? 0x101C2B : 0xFFFFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -1121,7 +1134,7 @@ static void adjust_focused_config_value(int direction)
         return;
     }
     if(active_config_screen == CONFIG_ACTIVE_THEME) {
-        select_theme((config_save_get(CONFIG_SAVE_MENU_THEME) + direction + MENU_THEME_COUNT) % MENU_THEME_COUNT);
+        select_theme((theme_index() + direction + MENU_THEME_OPTIONS) % MENU_THEME_OPTIONS);
         return;
     }
     if(active_config_screen == CONFIG_ACTIVE_ROTATION) {
@@ -1722,9 +1735,10 @@ static void brightness_event(lv_event_t * e)
 
 static void refresh_theme_cards(void)
 {
-    int current = config_save_get(CONFIG_SAVE_MENU_THEME);
-    for(int i = 0; i < MENU_THEME_COUNT; ++i) {
-        lv_obj_set_style_border_width(theme_cards[i], current == i ? 3 : 1, 0);
+    int current = theme_index();
+    lv_obj_set_style_bg_color(lv_obj_get_parent(theme_cards[0]), lv_color_hex(menu_background()), 0);
+    for(int i = 0; i < MENU_THEME_OPTIONS; ++i) {
+        lv_obj_set_style_border_width(theme_cards[i], 1, 0);
         lv_obj_set_style_border_opa(theme_cards[i], (current == i || palettes[i].name == I18N_THEME_CLEAR) ? LV_OPA_COVER : LV_OPA_50, 0);
         lv_obj_set_style_text_opa(theme_checks[i], current == i ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
     }
@@ -1732,8 +1746,10 @@ static void refresh_theme_cards(void)
 
 static void select_theme(int index)
 {
-    if(index == config_save_get(CONFIG_SAVE_MENU_THEME)) return;
-    if(config_save_set(CONFIG_SAVE_MENU_THEME, index)) {
+    if(index == theme_index()) return;
+    if(config_save_set(CONFIG_SAVE_MENU_THEME, palettes[index].saved_id)) {
+        lv_obj_set_style_bg_color(lv_obj_get_parent(menu_list), lv_color_hex(menu_background()), 0);
+        set_menu_selection(selected_menu, true);
         refresh_theme_cards();
         audio_beep_play();
     }
@@ -1748,14 +1764,14 @@ static void theme_screen_init(void)
 {
     lv_obj_t *page = create_page_shell(&theme_screen);
     create_calibration_text(page, i18n_get(I18N_MENU_THEME), 60, 42, 360, 44, 0xFFFFFF);
-    for(int i = 0; i < MENU_THEME_COUNT; ++i) {
+    for(int i = 0; i < MENU_THEME_OPTIONS; ++i) {
         const menu_palette_t *p = &palettes[i];
         lv_obj_t *card = theme_cards[i] = lv_button_create(page);
         lv_obj_remove_style_all(card);
-        lv_obj_set_size(card, CONFIG_MENU_ACTIVE_W, 52);
-        lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 85 + i * 59);
+        lv_obj_set_size(card, CONFIG_MENU_ACTIVE_W, 62);
+        lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 107 + i * 79);
         lv_obj_set_style_radius(card, 26, 0);
-        lv_obj_set_style_bg_opa(card, p->name == I18N_THEME_CLEAR ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(card, lv_color_hex(p->selected), 0);
         lv_obj_set_style_border_color(card, lv_color_hex(p->accent), 0);
         lv_obj_add_event_cb(card, theme_event, LV_EVENT_CLICKED, (void *)(intptr_t)i);
@@ -1764,7 +1780,7 @@ static void theme_screen_init(void)
         lv_obj_t *check = theme_checks[i] = lv_label_create(card);
         lv_label_set_text(check, LV_SYMBOL_OK);
         lv_obj_set_style_text_font(check, &lv_font_montserrat_28, 0);
-        lv_obj_set_style_text_color(check, lv_color_hex(p->accent), 0);
+        lv_obj_set_style_text_color(check, lv_color_hex(p->name == I18N_THEME_CLEAR ? 0xFFFFFF : p->accent), 0);
         lv_obj_align(check, LV_ALIGN_LEFT_MID, 26, 0);
     }
     refresh_theme_cards();
@@ -2624,7 +2640,7 @@ static void main_screen_init(void)
     config_main_screen = lv_obj_create(NULL);
     prepare_config_root(config_main_screen);
     lv_obj_add_event_cb(config_main_screen, main_right_return_event, LV_EVENT_ALL, NULL);
-    lv_obj_t * page = create_config_content(config_main_screen, CONFIG_MAIN_BG_COLOR, CONFIG_MAIN_BG_OPA);
+    lv_obj_t * page = create_config_content(config_main_screen, menu_background(), CONFIG_MAIN_BG_OPA);
 
     menu_list = lv_obj_create(page);
     lv_obj_remove_style_all(menu_list);
