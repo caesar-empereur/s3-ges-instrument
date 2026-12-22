@@ -1,4 +1,5 @@
 #include "configlvgl.h"
+#include "menu-symbols.h"
 #include "config-lvgl-ui.h"
 #include "core/lv_obj_scroll_private.h"
 #include "config-save.h"
@@ -233,30 +234,30 @@ static void run_main_return_action(bool wait_release);
 static void run_child_return_action(bool wait_release);
 
 static config_menu_item_t menu_items[CONFIG_MENU_COUNT] = {
-    {I18N_MENU_UNIT_SETTINGS, LV_SYMBOL_SETTINGS, 0x9DD6FF, &unit_screen, unit_screen_init},
-    {I18N_MENU_SPEED_RANGE, LV_SYMBOL_SETTINGS, 0xFFD77A, &speed_range_screen, speed_range_screen_init},
+    {I18N_MENU_UNIT_SETTINGS, MENU_ICON_RULER, 0x9DD6FF, &unit_screen, unit_screen_init},
+    {I18N_MENU_SPEED_RANGE, MENU_ICON_RANGE, 0xFFD77A, &speed_range_screen, speed_range_screen_init},
     {I18N_MENU_LANGUAGE_SETTINGS, LV_SYMBOL_KEYBOARD, 0x63FFAC, &language_screen, language_screen_init},
     {I18N_MENU_SOUND_SETTINGS, LV_SYMBOL_AUDIO, 0x74EAFF, &sound_screen, sound_screen_init},
     {I18N_MENU_PRESSURE_SETTINGS, LV_SYMBOL_IMAGE, 0xE2ACFF, &screen_setting_screen, screen_setting_screen_init},
-    {I18N_MENU_ATTITUDE_ZERO, LV_SYMBOL_GPS, 0x61F7FF, &attitude_zero_screen, attitude_zero_screen_init},
+    {I18N_MENU_ATTITUDE_ZERO, MENU_ICON_LEVEL, 0x61F7FF, &attitude_zero_screen, attitude_zero_screen_init},
     {I18N_MENU_ATTITUDE_FUSION, LV_SYMBOL_SHUFFLE, 0xB5C2FF, &attitude_fusion_screen, attitude_fusion_screen_init},
     {I18N_MENU_FPS_DISPLAY, LV_SYMBOL_EYE_OPEN, 0x82FFAE, &fps_display_screen, fps_display_screen_init},
-    {I18N_MENU_GYRO_LINK, LV_SYMBOL_LOOP, 0xFF93CC, &gyro_link_screen, gyro_link_screen_init},
-    {I18N_MENU_GPS_LINK, LV_SYMBOL_WIFI, 0xFFE477, &gps_link_screen, gps_link_screen_init},
+    {I18N_MENU_GYRO_LINK, MENU_ICON_GYRO, 0xFF93CC, &gyro_link_screen, gyro_link_screen_init},
+    {I18N_MENU_GPS_LINK, MENU_ICON_SATELLITE, 0xFFE477, &gps_link_screen, gps_link_screen_init},
     {I18N_MENU_HEADING_DISPLAY, LV_SYMBOL_GPS, 0x6DFFE4, &heading_screen, heading_screen_init},
     {I18N_MENU_TRACK_RECORDING, LV_SYMBOL_SAVE, 0x72FFBB, &track_screen, track_screen_init},
-    {I18N_ALARM_AIR, LV_SYMBOL_WARNING, 0xFF928C, &alarm_pages[AIR], alarm_screen_init},
+    {I18N_ALARM_AIR, MENU_ICON_AIRCRAFT, 0xFF928C, &alarm_pages[AIR], alarm_screen_init},
     {I18N_MENU_SD_BROWSER, LV_SYMBOL_DIRECTORY, 0xFFD565, &sd_browser_screen, sd_browser_screen_init},
     {I18N_MENU_GYRO_RECORD, LV_SYMBOL_SAVE, 0xFFA28A, &gyro_record_screen, gyro_record_screen_init},
     {I18N_MENU_BATTERY_DISPLAY, LV_SYMBOL_BATTERY_FULL, 0x69FFA4, &battery_display_screen, battery_display_screen_init},
-    {I18N_MENU_BRIGHTNESS, LV_SYMBOL_TINT, 0xFFE478, &brightness_screen, brightness_screen_init},
+    {I18N_MENU_BRIGHTNESS, MENU_ICON_BULB, 0xFFE478, &brightness_screen, brightness_screen_init},
     {I18N_MENU_ROTATION, LV_SYMBOL_REFRESH, 0x7FE8FF, &rotation_screen, rotation_screen_init},
     {I18N_MENU_WIFI, LV_SYMBOL_WIFI, 0x50F5FF, &wifi_screen, wifi_screen_init},
     {I18N_MENU_BLE, LV_SYMBOL_BLUETOOTH, 0xC6ACFF, &ble_screen, ble_screen_init},
     {I18N_MENU_STATUS, LV_SYMBOL_LIST, 0xFFD573, &status_screen, status_screen_init},
     {I18N_MENU_OBD_LINK, LV_SYMBOL_LIST, 0x88FFB9, &obd_link_screen, obd_link_screen_init},
     {I18N_ALARM_CAR, LV_SYMBOL_WARNING, 0xFFB670, &alarm_pages[SLOPE], alarm_screen_init},
-    {I18N_ALARM_DRIVE, LV_SYMBOL_SETTINGS, 0xC4ADFF, &alarm_pages[DRIVE], alarm_screen_init},
+    {I18N_ALARM_DRIVE, MENU_ICON_DRIVE, 0xC4ADFF, &alarm_pages[DRIVE], alarm_screen_init},
     {I18N_VOICE_SYSTEM, LV_SYMBOL_POWER, 0x77FFB5, &alarm_pages[POWER_AUDIO], alarm_screen_init},
     {I18N_VOICE_MAP, LV_SYMBOL_GPS, 0xFFE572, &alarm_pages[MAP_AUDIO], alarm_screen_init},
     {I18N_MENU_THEME, LV_SYMBOL_TINT, 0xFF9AD8, &theme_screen, theme_screen_init},
@@ -283,7 +284,7 @@ static const config_category_t categories[CONFIG_CATEGORY_COUNT] = {
     {{I18N_MENU_SOUND_SETTINGS, LV_SYMBOL_VOLUME_MAX, 0xFFA873, NULL, NULL}, 6,
      {CONFIG_ACTIVE_SOUND, CONFIG_ACTIVE_POWER_AUDIO, CONFIG_ACTIVE_ALARM, CONFIG_ACTIVE_SLOPE,
       CONFIG_ACTIVE_DRIVE, CONFIG_ACTIVE_MAP_AUDIO}},
-    {{I18N_MENU_INSTRUMENTS, LV_SYMBOL_GPS, 0xC2ADFF, NULL, NULL}, 4,
+    {{I18N_MENU_INSTRUMENTS, MENU_ICON_DIAL, 0xC2ADFF, NULL, NULL}, 4,
      {CONFIG_ACTIVE_UNIT, CONFIG_ACTIVE_SPEED_RANGE, CONFIG_ACTIVE_PRESSURE, CONFIG_ACTIVE_HEADING}},
     {{I18N_MENU_SENSORS, LV_SYMBOL_REFRESH, 0xFF909C, NULL, NULL}, 5,
      {CONFIG_ACTIVE_ATTITUDE_ZERO, CONFIG_ACTIVE_ATTITUDE_FUSION, CONFIG_ACTIVE_GYRO_LINK, CONFIG_ACTIVE_GPS_LINK, CONFIG_ACTIVE_OBD_LINK}},
@@ -389,6 +390,12 @@ static int menu_title_x(int height)
     return 18 + height * 3 / 4;
 }
 
+// The custom glyphs use U+E000, the built-in LVGL symbols use U+Fxxx.
+static const lv_font_t *menu_icon_font(const char *symbol, const lv_font_t *standard)
+{
+    return (uint8_t)symbol[0] == 0xee ? &menu_symbols : standard;
+}
+
 static const lv_draw_buf_t *menu_icon_mask(int row, const char *symbol, int size)
 {
     static menu_icon_cache_t cache[CONFIG_CATEGORY_COUNT][ICON_STEPS];
@@ -401,7 +408,7 @@ static const lv_draw_buf_t *menu_icon_mask(int row, const char *symbol, int size
     // Decode only on a cache miss. All menu symbols fit in 64 x 52.
     static uint32_t scratch[64 * 52 / 4];
     lv_font_glyph_dsc_t glyph;
-    if(!lv_font_get_glyph_dsc(&lv_font_montserrat_48, &glyph, code, 0)) return NULL;
+    if(!lv_font_get_glyph_dsc(menu_icon_font(symbol, &lv_font_montserrat_48), &glyph, code, 0)) return NULL;
     int w = glyph.box_w, h = glyph.box_h;
     lv_draw_buf_t src;
     bool ok = w > 1 && h > 1 &&
@@ -483,11 +490,11 @@ static void draw_menu_icon(lv_event_t *event)
         // Preserve an unscaled symbol if PSRAM is exhausted.
         lv_draw_label_dsc_t label;
         lv_draw_label_dsc_init(&label);
-        label.font = &lv_font_montserrat_40;
+        label.font = menu_icon_font(item->icon, &lv_font_montserrat_40);
         label.text = item->icon;
         label.color = ink;
         label.align = LV_TEXT_ALIGN_CENTER;
-        area = (lv_area_t){cx-28, cy-label.font->line_height/2, cx+27, card.y2};
+        area = (lv_area_t){cx-32, cy-label.font->line_height/2, cx+31, card.y2};
         lv_draw_label(layer, &label, &area);
     }
 }
