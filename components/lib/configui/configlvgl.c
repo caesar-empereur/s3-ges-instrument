@@ -2185,19 +2185,39 @@ static void alarm_enable_event(lv_event_t *e)
 
 static lv_obj_t *alert_switch(lv_obj_t *page, int y, i18n_text_id_t text, config_save_item_t key)
 {
-    create_calibration_text(page,i18n_get(text),65,y,250,40,0xFFFFFF);
+    bool drive=key==CONFIG_SAVE_SPEED_ENABLE || key==CONFIG_SAVE_RPM_ENABLE;
+    int center=key==CONFIG_SAVE_SPEED_ENABLE?144:336;
+    lv_obj_t *title=create_calibration_text(page,i18n_get(text),drive?center-88:65,
+                                            drive?y+3:y,drive?120:250,40,0xFFFFFF);
+    if(drive) lv_obj_set_style_text_font(title,&app_font_22,0);
     lv_obj_t *sw=lv_switch_create(page);
-    lv_obj_set_pos(sw,337,y);
-    lv_obj_set_size(sw,62,34);
+    lv_obj_set_pos(sw,drive?center+36:337,y);
+    lv_obj_set_size(sw,drive?52:62,34);
     if(config_save_get(key)) lv_obj_add_state(sw,LV_STATE_CHECKED);
     lv_obj_add_event_cb(sw,alarm_enable_event,LV_EVENT_VALUE_CHANGED,(void *)(intptr_t)key);
     return sw;
 }
 
-static lv_obj_t *limit_control(lv_obj_t *page,int y,config_save_item_t key)
+// Configure after the page enables bubbling, so a diagonal drag stays
+// captured by its original slider, even outside the track.
+static void vertical_alarm_slider(lv_obj_t *slider,int center,bool range)
 {
-    limit_labels[key]=create_calibration_text(page,"",65,y,350,40,0xFFFFFF);
-    return create_setting_slider(page,y+56,key);
+    lv_slider_set_orientation(slider,LV_SLIDER_ORIENTATION_VERTICAL);
+    lv_obj_set_pos(slider,center-9,range?184:216);
+    lv_obj_set_size(slider,18,range?206:204);
+    lv_obj_set_style_pad_hor(slider,10,LV_PART_KNOB);
+    lv_obj_set_style_pad_ver(slider,range?2:6,LV_PART_KNOB);
+    lv_obj_set_ext_click_area(slider,26);
+    lv_obj_add_flag(slider,LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_remove_flag(slider,LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE |
+                              LV_OBJ_FLAG_SCROLL_CHAIN_VER | LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
+}
+
+static lv_obj_t *limit_control(lv_obj_t *page,int center,config_save_item_t key)
+{
+    limit_labels[key]=create_calibration_text(page,"",center-95,156,190,40,0xFFFFFF);
+    lv_obj_set_style_text_font(limit_labels[key],&app_font_22,0);
+    return create_setting_slider(page,216,key);
 }
 
 // Touch drags either knob. The hardware keys focus the two numeric values
@@ -2229,19 +2249,15 @@ static void drive_range_event(lv_event_t *e)
     lv_label_set_text_fmt(label[1],fmt,hi*(rpm?100:5));
 }
 
-static void drive_range_create(lv_obj_t *page,int y,bool rpm)
+static void drive_range_create(lv_obj_t *page,bool rpm)
 {
+    int center=rpm?336:144;
     lv_obj_t **label=controls[DRIVE]+(rpm?4:1);
     for(int i=0;i<2;i++){
-        label[i]=create_calibration_text(page,"",77+188*i,y,138,32,i?0xFFB340:0x00FFFF);
+        label[i]=create_calibration_text(page,"",center-69,i?132:414,138,32,i?0xFFB340:0x00FFFF);
         lv_obj_set_style_text_font(label[i],&lv_font_montserrat_22,0);
     }
-    create_calibration_text(page,"-",222,y-4,36,36,0xCBD5E1);
     lv_obj_t *slider=drive_sliders[rpm]=lv_slider_create(page);
-    lv_obj_set_pos(slider,90,y+56);
-    lv_obj_set_size(slider,300,14);
-    lv_obj_set_style_pad_all(slider,6,LV_PART_KNOB);
-    lv_obj_set_ext_click_area(slider,16);
     lv_slider_set_mode(slider,LV_SLIDER_MODE_RANGE);
     lv_slider_set_range(slider,rpm?10:4,rpm?70:48);
     lv_slider_set_value(slider,rpm?config_save_get(CONFIG_SAVE_RPM_END_HUNDREDS):
@@ -2261,13 +2277,13 @@ static void alarm_screen_init(void)
         create_calibration_text(page,i18n_get(titles[g]),60,35,360,42,0x00FFFF);
         if(g==AIR || g==SLOPE){
             c[0]=alert_switch(page,104,I18N_ALARM_ENABLE,g==AIR?CONFIG_SAVE_ALARM_ENABLE:CONFIG_SAVE_SLOPE_ENABLE);
-            c[1]=limit_control(page,173,g==AIR?CONFIG_SAVE_PITCH_LIMIT:CONFIG_SAVE_SLOPE_PITCH);
-            c[2]=limit_control(page,290,g==AIR?CONFIG_SAVE_ROLL_LIMIT:CONFIG_SAVE_SLOPE_ROLL);
+            c[1]=limit_control(page,144,g==AIR?CONFIG_SAVE_PITCH_LIMIT:CONFIG_SAVE_SLOPE_PITCH);
+            c[2]=limit_control(page,336,g==AIR?CONFIG_SAVE_ROLL_LIMIT:CONFIG_SAVE_SLOPE_ROLL);
         } else if(g==DRIVE){
-            c[0]=alert_switch(page,95,I18N_VOICE_SPEED,CONFIG_SAVE_SPEED_ENABLE);
-            drive_range_create(page,146,false);
-            c[3]=alert_switch(page,257,I18N_VOICE_RPM,CONFIG_SAVE_RPM_ENABLE);
-            drive_range_create(page,310,true);
+            c[0]=alert_switch(page,84,I18N_VOICE_SPEED,CONFIG_SAVE_SPEED_ENABLE);
+            drive_range_create(page,false);
+            c[3]=alert_switch(page,84,I18N_VOICE_RPM,CONFIG_SAVE_RPM_ENABLE);
+            drive_range_create(page,true);
         } else if(g==POWER_AUDIO){
             c[0]=alert_switch(page,125,I18N_VOICE_START,CONFIG_SAVE_START_SOUND);
             c[1]=alert_switch(page,219,I18N_VOICE_OFF,CONFIG_SAVE_OFF_SOUND);
@@ -2279,8 +2295,10 @@ static void alarm_screen_init(void)
         }
         add_left_return_hotspot(page);
         enable_screen_right_return(page);
-        if(g==DRIVE) for(int i=0;i<2;i++)
-            lv_obj_remove_flag(drive_sliders[i],LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+        if(g==AIR || g==SLOPE || g==DRIVE){
+            for(int i=0;i<2;i++)
+                vertical_alarm_slider(g==DRIVE?drive_sliders[i]:c[1+i],i?336:144,g==DRIVE);
+        }
     }
 }
 
