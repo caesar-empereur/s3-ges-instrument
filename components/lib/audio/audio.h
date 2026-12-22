@@ -27,7 +27,7 @@ static inline void audio_init(void)
 
 static inline bool audio_is_ready(void)
 {
-    return true;
+    return beeper_ready();
 }
 
 static inline void audio_set_enabled(bool enabled)

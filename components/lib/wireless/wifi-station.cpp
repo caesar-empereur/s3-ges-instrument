@@ -205,7 +205,8 @@ esp_err_t run_wifi(const Request &r) {
 void worker(void *) {
     Request *packet=nullptr;
     for(;;) {
-        bool have_packet=xQueueReceive(commands,&packet,pdMS_TO_TICKS(deadline.load()?200:1000))==pdTRUE;
+        const unsigned waitMs=ble_monitor_pending()?40:(deadline.load()?200:1000);
+        bool have_packet=xQueueReceive(commands,&packet,pdMS_TO_TICKS(waitMs))==pdTRUE;
         if(save_pending.exchange(false)) store_profile();
         if(have_packet) {
             auto &req=*packet;

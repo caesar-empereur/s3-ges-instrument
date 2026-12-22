@@ -191,6 +191,7 @@ void button_init(void)
 
 #elif ACTIVE_SCREEN_TYPE == SCREEN_TYPE_WAVESHARE_S3
 #include "button-input.h"
+#include "../wireless/bluetooth.h"
 #include <atomic>
 static std::atomic<uint32_t> held_ms{0};
 uint32_t power_held_ms(void) { return held_ms.load(); }
@@ -245,10 +246,14 @@ void button_init(void) {
 
 void button_poll(void) {
     // Only the UI thread may change screens, play feedback or call LVGL.
-    Action action;
-    if(!actions || xQueueReceive(actions,&action,0)!=pdTRUE) return;
     int page=ges_show_type;
     using dashboard::Choice;
+    const bool remote=ble_take_page_press();
+    Action action;
+    if(remote){
+        if(!page || speed_theme_action(page,Choice::consume)) return;
+        action=Action::left;
+    }else if(!actions || xQueueReceive(actions,&action,0)!=pdTRUE) return;
     Choice op=action==Action::left?Choice::up:action==Action::right?Choice::down:
               action==Action::confirm?Choice::accept:action==Action::back?Choice::cancel:Choice::none;
     if(speed_theme_action(page,op)){
@@ -275,7 +280,7 @@ void button_poll(void) {
             default: break;
         }
     }
-    const char *name=action==Action::left?"BOOT":action==Action::right?"KEY":
+    const char *name=remote?"YK20":action==Action::left?"BOOT":action==Action::right?"KEY":
                      action==Action::back?"POWER double":"POWER single";
     ESP_LOGI("keys","%s page=%d -> %d",name,page,ges_show_type);
 }

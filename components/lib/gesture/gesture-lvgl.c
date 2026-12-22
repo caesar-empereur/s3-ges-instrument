@@ -1,5 +1,4 @@
 #include "gesture-lvgl.h"
-#include "attitude-alarm.h"
 
 #include "gesture-ui-config.h"
 #include "horizon-draw-lvgl.h"
@@ -1565,16 +1564,6 @@ static void drawGesturePageLvgl(int16_t bgType, const ges_data_t * data)
         draw_label_center(&layer,status,(point_f_t){GES_SP_W_LV/2+1,cy+1},font_small(),lv_color_black());
         draw_label_center(&layer,status,(point_f_t){GES_SP_W_LV/2,cy},font_small(),lv_color_hex(0xFACC15));
     }
-    if(attitude_alarm_is_active()) {
-        const float margin = GES_SP_W_LV * 0.12f;
-        draw_line(&layer, (point_f_t){margin, margin},
-                  (point_f_t){GES_SP_W_LV - margin, GES_SP_H_LV - margin},
-                  lv_color_hex(0xFF0000), line_width(10));
-        draw_line(&layer, (point_f_t){GES_SP_W_LV - margin, margin},
-                  (point_f_t){margin, GES_SP_H_LV - margin},
-                  lv_color_hex(0xFF0000), line_width(10));
-    }
-
     if(BATTERY_ENABLED && gesDirectPresentLvgl) {
         const int32_t battery_x = battery_ui_get_x(GES_SP_W_LV, GES_SP_H_LV);
         const int32_t battery_y = (int32_t)(GES_SP_H_LV * BATTERY_UI_CENTER_Y_RATIO) -
@@ -1603,11 +1592,9 @@ static bool drawGestureByDataLvglInternal(int16_t bgType, ges_data_t ges_data,
     }
     uint8_t speed_unit = config_save_get(CONFIG_SAVE_SPEED_UNIT);
     uint8_t altitude_unit = config_save_get(CONFIG_SAVE_ALTITUDE_UNIT);
-    static bool last_alarm;
     static bool last_battery_visible;
     bool battery_visible = BATTERY_ENABLED &&
         config_save_get(CONFIG_SAVE_BATTERY_DISPLAY) == BATTERY_DISPLAY_ON;
-    bool alarm = attitude_alarm_is_active();
     frameBatteryStatus = battery_get_status();
     uint32_t battery_animation = battery_ui_animation_frame();
     // Debugger-only stress budget. Zero on boot. Redraw real samples even
@@ -1615,7 +1602,7 @@ static bool drawGestureByDataLvglInternal(int16_t bgType, ges_data_t ges_data,
     static volatile uint32_t stress_frames;
     bool force_frame = bgType == 2 && stress_frames != 0;
     if(force_frame) --stress_frames;
-    if(force_frame || !hasLastGesDataLvgl || last_alarm != alarm || lastBgTypeLvgl != bgType ||
+    if(force_frame || !hasLastGesDataLvgl || lastBgTypeLvgl != bgType ||
        last_battery_visible != battery_visible ||
        (BATTERY_ENABLED && lastBatteryRevision != frameBatteryStatus.revision) ||
        (BATTERY_ENABLED && lastBatteryAnimationFrame != battery_animation) ||
@@ -1626,7 +1613,6 @@ static bool drawGestureByDataLvglInternal(int16_t bgType, ges_data_t ges_data,
         gesOverlayDirtyLvgl = false;
         drawGesturePageLvgl(bgType, &ges_data);
         lastGesDataLvgl = ges_data;
-        last_alarm = alarm;
         last_battery_visible = battery_visible;
         hasLastGesDataLvgl = true;
         lastBgTypeLvgl = bgType;

@@ -56,6 +56,8 @@ static const char * const config_keys[CONFIG_SAVE_ITEM_COUNT] = {
     "battery_display",
     "brightness",
     "rotation",
+    "slope_on", "slope_pitch", "slope_roll", "speed_on", "speed_limit", "rpm_100",
+    "rpm_on", "start_sound", "off_sound", "plug_sound", "map_sound", "fix_sound",
 };
 
 static const char * const config_names[CONFIG_SAVE_ITEM_COUNT] = {
@@ -73,6 +75,8 @@ static const char * const config_names[CONFIG_SAVE_ITEM_COUNT] = {
     "battery_display",
     "brightness",
     "rotation",
+    "slope_on", "slope_pitch", "slope_roll", "speed_on", "speed_limit", "rpm_100",
+    "rpm_on", "start_sound", "off_sound", "plug_sound", "map_sound", "fix_sound",
 };
 
 uint8_t config_speed_unit = KNOT;
@@ -87,6 +91,9 @@ static uint8_t battery_display = BATTERY_DISPLAY_ON;
 uint8_t config_attitude_fusion = CONFIG_ATTITUDE_FUSION_DEFAULT;
 uint8_t config_speed_range = CONFIG_SPEED_RANGE_DEFAULT;
 static uint8_t heading_source = HEADING_MAGNETIC;
+static uint8_t slope_enable = 1, slope_pitch = 20, slope_roll = 20;
+static uint8_t rpm_enable=1, start_sound=1, off_sound=1, plug_sound=1, map_sound=1, fix_sound=1;
+static uint8_t speed_enable = 1, speed_limit = 120, rpm_hundreds = 70;
 static uint8_t pitch_limit = 45;
 static uint8_t alarm_enable = 1; // Preserve the previous enabled behaviour on upgrade.
 static uint8_t roll_limit = 45;
@@ -126,6 +133,18 @@ static uint8_t * config_value_ptr(config_save_item_t item)
         case CONFIG_SAVE_SPEED_RANGE:
             return &config_speed_range;
         case CONFIG_SAVE_HEADING_SOURCE: return &heading_source;
+        case CONFIG_SAVE_RPM_ENABLE: return &rpm_enable;
+        case CONFIG_SAVE_START_SOUND: return &start_sound;
+        case CONFIG_SAVE_OFF_SOUND: return &off_sound;
+        case CONFIG_SAVE_PLUG_SOUND: return &plug_sound;
+        case CONFIG_SAVE_MAP_SOUND: return &map_sound;
+        case CONFIG_SAVE_FIX_SOUND: return &fix_sound;
+        case CONFIG_SAVE_SLOPE_ENABLE: return &slope_enable;
+        case CONFIG_SAVE_SLOPE_PITCH: return &slope_pitch;
+        case CONFIG_SAVE_SLOPE_ROLL: return &slope_roll;
+        case CONFIG_SAVE_SPEED_ENABLE: return &speed_enable;
+        case CONFIG_SAVE_SPEED_LIMIT: return &speed_limit;
+        case CONFIG_SAVE_RPM_HUNDREDS: return &rpm_hundreds;
         case CONFIG_SAVE_PITCH_LIMIT: return &pitch_limit;
         case CONFIG_SAVE_ALARM_ENABLE: return &alarm_enable;
         case CONFIG_SAVE_ROLL_LIMIT: return &roll_limit;
@@ -142,6 +161,14 @@ static bool config_value_is_valid(config_save_item_t item, uint8_t value)
         case CONFIG_SAVE_SPEED_UNIT:
         case CONFIG_SAVE_HEADING_SOURCE:
         case CONFIG_SAVE_TRACK_MODE:
+        case CONFIG_SAVE_RPM_ENABLE:
+        case CONFIG_SAVE_START_SOUND:
+        case CONFIG_SAVE_OFF_SOUND:
+        case CONFIG_SAVE_PLUG_SOUND:
+        case CONFIG_SAVE_MAP_SOUND:
+        case CONFIG_SAVE_FIX_SOUND:
+        case CONFIG_SAVE_SLOPE_ENABLE:
+        case CONFIG_SAVE_SPEED_ENABLE:
         case CONFIG_SAVE_ALARM_ENABLE:
         case CONFIG_SAVE_ALTITUDE_UNIT:
         case CONFIG_SAVE_LANGUAGE:
@@ -153,6 +180,10 @@ static bool config_value_is_valid(config_save_item_t item, uint8_t value)
             return value <= 1;
         case CONFIG_SAVE_SPEED_RANGE:
             return value <= SPEED_RANGE_960;
+        case CONFIG_SAVE_SPEED_LIMIT: return value>=20 && value<=240 && value%5==0;
+        case CONFIG_SAVE_RPM_HUNDREDS: return value>=10 && value<=90;
+        case CONFIG_SAVE_SLOPE_PITCH:
+        case CONFIG_SAVE_SLOPE_ROLL:
         case CONFIG_SAVE_PITCH_LIMIT:
         case CONFIG_SAVE_ROLL_LIMIT:
             return value <= 45 && value % 5 == 0;

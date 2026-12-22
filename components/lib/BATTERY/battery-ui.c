@@ -1,4 +1,5 @@
 #include "battery-ui.h"
+#include "battery-policy.h"
 #include "battery-config.h"
 #include "../font/app-font.h"
 #include "../i18n/i18n.h"
@@ -11,20 +12,89 @@ static uint32_t s_last_revision;
 static bool s_last_visible;
 static bool s_last_warning;
 
+// One shared overlay for LVGL pages and the direct attitude canvas.
+// Frame zero means hidden, including the final repaint that clears the badge.
+enum { PLUG_RADIUS = 60, PLUG_FRAME_MS = 40 };
+static uint32_t plug_frame;
+
 uint32_t battery_ui_animation_frame(void)
 {
-    /* Keep the shared interface used by direct-present pages, without pulsing
-     * or filling the solid battery background when external power is present. */
-    return 0;
+    return plug_frame;
+}
+
+void battery_ui_plug_tick(bool show, uint32_t elapsed_ms)
+{
+    uint32_t frame = show ? 1 + elapsed_ms / PLUG_FRAME_MS : 0;
+    if(frame == plug_frame) return;
+    const bool visibility_changed = !frame || !plug_frame;
+    plug_frame = frame;
+    if(!s_direct_present && s_overlay) {
+        lv_area_t dirty = {UI_W/2-PLUG_RADIUS-2, UI_H/2-PLUG_RADIUS-2,
+                           UI_W/2+PLUG_RADIUS+1, UI_H/2+PLUG_RADIUS+1};
+        lv_obj_invalidate_area(s_overlay, &dirty);
+        if(visibility_changed && battery_get_status().low_warning) {
+            dirty.x1 = (UI_W-BATTERY_UI_SHUTDOWN_WARNING_WIDTH)/2;
+            dirty.x2 = dirty.x1 + BATTERY_UI_SHUTDOWN_WARNING_WIDTH - 1;
+            lv_obj_invalidate_area(s_overlay, &dirty);
+        }
+    }
+}
+
+static void plug_draw(lv_layer_t *layer)
+{
+    const int x = UI_W/2, y = UI_H/2;
+    const int elapsed = (plug_frame-1)*PLUG_FRAME_MS;
+    const int fade = LV_CLAMP(0, LV_MIN(elapsed+PLUG_FRAME_MS, BATTERY_PLUG_MS-elapsed), 200);
+    const lv_opa_t opacity = 255*fade/200;
+    lv_area_t disk = {x-PLUG_RADIUS, y-PLUG_RADIUS, x+PLUG_RADIUS-1, y+PLUG_RADIUS-1};
+    lv_draw_rect_dsc_t bg;
+    lv_draw_rect_dsc_init(&bg);
+    bg.radius = LV_RADIUS_CIRCLE;
+    bg.bg_color = lv_color_hex(0x051D1A);
+    bg.bg_opa = opacity*2/3;
+    lv_draw_rect(layer, &bg, &disk);
+
+    lv_draw_arc_dsc_t ring;
+    lv_draw_arc_dsc_init(&ring);
+    ring.center.x = x;
+    ring.center.y = y;
+    ring.radius = PLUG_RADIUS-2;
+    ring.width = 5;
+    ring.start_angle = 0;
+    ring.end_angle = 360;
+    ring.color = lv_color_hex(0x34F59D);
+    ring.opa = opacity/2;
+    lv_draw_arc(layer, &ring);
+    ring.rounded = 1;
+    ring.start_angle = (270 + elapsed*360/1000) % 360;
+    ring.end_angle = ring.start_angle + 108;
+    ring.opa = opacity;
+    ring.color = lv_color_hex(0x67FFC5);
+    lv_draw_arc(layer, &ring);
+
+    lv_draw_triangle_dsc_t bolt;
+    lv_draw_triangle_dsc_init(&bolt);
+    bolt.opa = opacity;
+    bolt.color = lv_color_hex(0x51FFB0);
+    bolt.p[0] = (lv_point_precise_t){x+10,y-34};
+    bolt.p[1] = (lv_point_precise_t){x-23,y+5};
+    bolt.p[2] = (lv_point_precise_t){x,y+5};
+    lv_draw_triangle(layer, &bolt);
+    bolt.p[0] = (lv_point_precise_t){x-10,y+34};
+    bolt.p[1] = (lv_point_precise_t){x+23,y-5};
+    bolt.p[2] = (lv_point_precise_t){x,y-5};
+    lv_draw_triangle(layer, &bolt);
 }
 
 void battery_ui_draw(lv_layer_t * layer, const battery_status_t * status, int32_t x, int32_t y)
 {
     if(!BATTERY_ENABLED) return;
+    if(plug_frame && !status->shutdown_warning) plug_draw(layer);
     const bool present = status->state == BATTERY_STATE_PRESENT_ESTIMATED;
     const bool low = present && status->percent < 10;
     if(!low && config_save_get(CONFIG_SAVE_BATTERY_DISPLAY) != BATTERY_DISPLAY_ON) return;
-    const lv_color_t ink = low ? lv_color_hex(0xFF4545) : lv_color_white();
+    const lv_color_t ink = status->external_power_present ? lv_color_hex(0x36F69A) :
+                           low ? lv_color_hex(0xFF4545) : lv_color_white();
     const lv_area_t body = {x, y, x + BATTERY_UI_WIDTH - 1, y + BATTERY_UI_HEIGHT - 1};
     lv_draw_rect_dsc_t rect;
     lv_draw_rect_dsc_init(&rect);
@@ -67,7 +137,7 @@ void battery_ui_draw(lv_layer_t * layer, const battery_status_t * status, int32_
     }
     layer->_clip_area = saved;
 
-    if(status->shutdown_warning || status->low_warning) {
+    if(status->shutdown_warning || (status->low_warning && !plug_frame)) {
         const int32_t warning_x = (UI_W - BATTERY_UI_SHUTDOWN_WARNING_WIDTH) / 2;
         const int32_t warning_y = (UI_H - BATTERY_UI_SHUTDOWN_WARNING_HEIGHT) / 2;
         lv_draw_rect_dsc_t warning_rect;
@@ -181,7 +251,6 @@ void battery_ui_set_direct_present(bool active)
 enum { POWER_RADIUS = 218, POWER_WIDTH = 64, POWER_START = 270 };
 static lv_obj_t *power_cover;
 static uint16_t sweep;
-
 static void power_draw(lv_event_t *event)
 {
     lv_layer_t *layer = lv_event_get_layer(event);

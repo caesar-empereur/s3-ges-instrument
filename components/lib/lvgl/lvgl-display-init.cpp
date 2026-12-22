@@ -625,25 +625,25 @@ static void switch_gfx_screen_by_ui_swipe(int32_t ui_dx, int32_t ui_dy,
     bool ui_swipe_left = ui_dx < 0 && -ui_dx > abs(ui_dy);
     bool ui_swipe_right = ui_dx > 0 && ui_dx > abs(ui_dy);
 
-    Serial.printf("Detected UI gesture: dx:%4d, dy:%4d, start_x:%u, start_y:%u, rotation:%u\n",
+    printf("Detected UI gesture: dx:%4d, dy:%4d, start_x:%u, start_y:%u, rotation:%u\n",
                   int(ui_dx), int(ui_dy), start_ui_x, start_ui_y, display_idf_get_rotation());
 
     if(distance_ready && starts_in_switch_area && starts_from_ui_bottom && ui_swipe_up) {
         audio_beep_play();
         return_to_lvgl();
-        Serial.println("return_to_lvgl");
+        puts("return_to_lvgl");
     }
     else if(distance_ready && starts_in_switch_area && ui_swipe_left) {
         ges_show_type = gfx_next_screen_type(ges_show_type);
         audio_beep_play();
         update_gfx_screen();
-        Serial.println("touch from right to left");
+        puts("touch from right to left");
     }
     else if(distance_ready && starts_in_switch_area && ui_swipe_right) {
         ges_show_type = gfx_prev_screen_type(ges_show_type);
         audio_beep_play();
         update_gfx_screen();
-        Serial.println("touch from left to right");
+        puts("touch from left to right");
     }
 }
 #endif
@@ -1431,7 +1431,7 @@ void lvgl_check_touch(){
             bool ui_swipe_up = ui_dy < 0 && -ui_dy > abs(ui_dx);
             bool ui_swipe_left = ui_dx < 0 && -ui_dx > abs(ui_dy);
             bool ui_swipe_right = ui_dx > 0 && ui_dx > abs(ui_dy);
-            Serial.printf("Detected UI gesture: dx:%4d, dy:%4d, start_x:%u, start_y:%u, rotation:%u\n",
+            printf("Detected UI gesture: dx:%4d, dy:%4d, start_x:%u, start_y:%u, rotation:%u\n",
                           int(ui_dx), int(ui_dy), start_ui_x, start_ui_y, display_idf_get_rotation());
 
             if(speed_theme_touch(ges_show_type,start_ui_x,start_ui_y,ui_dx,ui_dy)){
@@ -1446,20 +1446,20 @@ void lvgl_check_touch(){
             if(distance_ready && starts_in_switch_area && starts_from_ui_bottom && ui_swipe_up) {
                 audio_beep_play();
                 return_to_lvgl();
-                Serial.println("return_to_lvgl");
+                puts("return_to_lvgl");
                 
             }
             if(distance_ready && starts_in_switch_area && ui_swipe_left) {
                 ges_show_type = gfx_next_screen_type(ges_show_type);
                 audio_beep_play();
                 update_gfx_screen();
-                Serial.println("touch from right to left");
+                puts("touch from right to left");
             }
             if(distance_ready && starts_in_switch_area && ui_swipe_right) {
                 ges_show_type = gfx_prev_screen_type(ges_show_type);
                 audio_beep_play();
                 update_gfx_screen();
-                Serial.println("touch from left to right");
+                puts("touch from left to right");
             }
             lastPressed = false;
         }

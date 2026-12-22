@@ -1,7 +1,62 @@
 #include "../components/lib/speed/obd.h"
+#include "../components/lib/wireless/elm-poll.h"
+#include "../components/lib/wireless/elm-trace.h"
 #include <cassert>
 int main(){
     using namespace obd;
+    Trace trace;
+    trace.connect("OBDII", 10);
+    trace.record("ATI","ATI\rELM327 v1.5\r>",false,20);
+    trace.record("ATDP","ISO 15765-4 (CAN 11/500)\r>",false,30);
+    trace.record("ATRV","12.5V\r>",true,40);
+    assert(!elm_ecu_live(&trace.link,40));
+    assert(!strcmp(trace.link.version,"ELM327 v1.5"));
+    assert(!strcmp(trace.link.protocol,"ISO 15765-4 (CAN 11/500)"));
+    trace.record("010C0D1","010C0D1\r41 0C 14 4C 0D 51 \r\r>",true,100);
+    assert(elm_ecu_live(&trace.link,3600) && !elm_ecu_live(&trace.link,3601));
+    auto frozen=trace.history;
+    for(int i=0;i<60;i++) trace.record("0105","NO DATA\r>",false,200+i);
+    trace.record("010D","41 0D 01\r41 0D 02\r>",true,300);
+    assert(!strcmp(elm_history_at(&frozen,4)->reply,"41 0C 14 4C 0D 51"));
+    assert(!strcmp(elm_history_at(&trace.history,0)->reply,"NO DATA"));
+    assert(!strcmp(elm_history_at(&trace.history,47)->reply,"41 0D 02"));
+    assert(!elm_history_at(&trace.history,48));
+    trace.disconnect();
+    assert(!elm_ecu_live(&trace.link,301));
+    trace.connect("new",310);
+    assert(trace.link.session==2 && !trace.link.protocol[0] && !trace.history.count);
+    PollPlan plan;
+    assert(!strcmp(plan.next(50),"010D"));
+    plan.complete("010D",true,"410D32",100);
+    assert(!strcmp(plan.next(101),"ATDP"));
+    plan.complete("ATDP",false,"ATDP\rISO 15765-4 (CAN 11/500)\r",120);
+    assert(!strcmp(plan.next(121),"010C0D"));
+    Decoder pair;
+    pair.data.online=true;
+    const char *raw="010C0D\r41 0C 14 4C 0D 51 \r\r>";
+    assert(pair.parse("010C0D",raw,200));
+    assert(pair.data.get(Speed,200)==81 && pair.data.get(Rpm,200)==1299);
+    plan.complete("010C0D",true,raw,200);
+    assert(!strcmp(plan.next(201),"010C0D1"));
+    assert(pair.parse("010C0D1","010C0D1\r410C14390D50\r>",250));
+    assert(pair.data.get(Speed,250)==80 && pair.data.get(Rpm,250)==1294.25f);
+    assert(pair.data.trip>0 && pair.data.driving==50);
+    assert(!pair.parse("010C0D","410C01000D02\r410C02000D03\r",270));
+    assert(!pair.parse("010C0D","410C1234\r",270));
+    assert(!pair.parse("010C0D","410C00000500",270));
+    assert(!pair.parse("010C0D1","NO DATA\r>",270));
+    assert(pair.data.stamp[Speed]==250 && pair.data.stamp[Rpm]==250);
+    assert(!strcmp(plan.next(650),"0105"));
+    plan.complete("0105",false,"NO DATA",670);
+    assert(!strcmp(plan.next(671),"010C0D1"));
+    plan.complete("010C0D1",false,"?",680);
+    assert(!strcmp(plan.next(681),"010C0D"));
+    plan.complete("010C0D",false,nullptr,800);
+    assert(!strcmp(plan.next(801),"010D") && !strcmp(plan.next(802),"010C"));
+    plan={};
+    plan.complete("010D",true,"410D00",10);
+    plan.complete("ATDP",false,"ISO 9141-2",30);
+    assert(plan.mode==PollPlan::single);
     Decoder d;
     d.data.online=true;
     assert(!d.parse("010D","NO DATA\r>",50));

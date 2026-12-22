@@ -1,6 +1,29 @@
 #pragma once
 #include "battery.h"
 
+enum { BATTERY_PLUG_MS = 2000 };
+
+typedef struct {
+    bool plugged;
+    bool showing;
+    uint32_t start_ms;
+} battery_plug_t;
+
+// A failed I2C read is not an unplug. A powered boot counts as one insert.
+static inline bool battery_plug_step(battery_plug_t *p, const battery_status_t *s,
+                                     uint32_t now, bool shutdown)
+{
+    if(s->external_power_known) {
+        if(!p->plugged && s->external_power_present) {
+            p->showing = true;
+            p->start_ms = now;
+        }
+        p->plugged = s->external_power_present;
+    }
+    if(shutdown || !p->plugged || now - p->start_ms >= BATTERY_PLUG_MS) p->showing = false;
+    return p->showing;
+}
+
 typedef struct {
     uint8_t low_seconds;
     uint8_t critical_samples;

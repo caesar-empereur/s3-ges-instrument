@@ -3,6 +3,30 @@
 #include <cassert>
 
 int main() {
+    battery_plug_t plug{};
+    battery_status_t input{};
+    auto frame = [&](uint32_t now, bool shutdown=false) {
+        return battery_plug_step(&plug, &input, now, shutdown);
+    };
+    assert(!frame(0));
+    input.external_power_known = input.external_power_present = true;
+    assert(frame(100) && frame(2099) && !frame(2100));
+    input.external_power_known = false;
+    assert(!frame(2200));
+    input.external_power_known = true;
+    assert(!frame(2300));
+    input.external_power_present = false;
+    assert(!frame(2500));
+    input.external_power_present = true;
+    assert(frame(2800) && !frame(2900,true) && !frame(3000));
+    input.external_power_present = false;
+    assert(!frame(3300));
+    input.external_power_present = true;
+    assert(frame(3500));
+    input.external_power_present = false;
+    assert(!frame(3600));
+    input.external_power_present = true;
+    assert(frame(UINT32_MAX-999) && frame(999) && !frame(1000));
     battery_policy_t p{};
     battery_status_t s{};
     s.state = BATTERY_STATE_PRESENT_ESTIMATED;

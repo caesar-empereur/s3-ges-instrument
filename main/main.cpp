@@ -17,6 +17,7 @@
 #include "i18n/i18n.h"
 #include "audio/audio.h"
 #include "BATTERY/battery-ui.h"
+#include "BATTERY/battery-policy.h"
 #include "gesture/attitude-alarm.h"
 static void system_up_bar_anim_cb(void * bar, int32_t value) {
     lv_bar_set_value(static_cast<lv_obj_t *>(bar), value, LV_ANIM_OFF);
@@ -68,6 +69,12 @@ void system_up_ui_lvgl(){
     lv_anim_set_exec_cb(&progress_anim, system_up_bar_anim_cb);
     lv_anim_start(&progress_anim);
 
+#if APP_BEEPER_ENABLED
+    battery_poll();
+    bool checked=battery_get_status().external_power_known && qmi_read().attitude_status!=2 && audio_is_ready();
+    ESP_LOGI("power","Startup sensor check=%d audio=%d",checked,audio_is_ready());
+    if(config_save_get(CONFIG_SAVE_START_SOUND)) beeper_system(checked?VOICE_READY:VOICE_CHECK);
+#endif
     uint32_t animation_start = millis();
     while(millis() - animation_start < PROGRESS_ANIM_DURATION_MS + 50){
         lv_timer_handler();
@@ -76,9 +83,6 @@ void system_up_ui_lvgl(){
     lv_bar_set_value(system_up_bar, PROGRESS_MAX, LV_ANIM_OFF);
     lv_timer_handler();
     delay(150);
-#if APP_BEEPER_ENABLED
-    beeper_play_startup();
-#endif
 }
 
 
@@ -95,14 +99,16 @@ void setup() {
     flight_recorder_init();
     qmi_start();
     audio_init();
-    attitude_alarm_init();
     configlvgl_ui_init();
+#if APP_BEEPER_ENABLED
+    if(config_save_get(CONFIG_SAVE_START_SOUND)) beeper_system(VOICE_START);
+#endif
     brand_splash_show();
     system_up_ui_lvgl();
     show_gesture();
     button_init();
-    // Keep GPIO19/20 available for native USB Serial/JTAG during OBD testing.
-    // gps_start();
+    // GPS uses the board RX/TX pads independently of native USB.
+    gps_start();
     track_recorder_init();
     wifi_station_restore();
     ble_restore();
@@ -116,6 +122,26 @@ static bool power_animation_tick() {
     static uint32_t duration;
     const uint32_t pressed = power_held_ms();
     const bool held = pressed >= 800;
+    static battery_plug_t plug{};
+    static bool showing_plug;
+    auto battery = battery_get_status();
+    uint32_t now = millis();
+    bool show = battery_plug_step(&plug, &battery, now, critical || held);
+    if(show != showing_plug) {
+        showing_plug = show;
+#if APP_BEEPER_ENABLED
+        if(show && config_save_get(CONFIG_SAVE_PLUG_SOUND))
+            beeper_system(battery.charging?VOICE_CHARGE:VOICE_POWER);
+#endif
+        ESP_LOGI("power", "Plug overlay %s VBUS=%d battery=%d SOC=%u charging=%d",
+                 show ? "on" : "off", plug.plugged, battery.state,
+                 (unsigned)battery.percent, battery.charging);
+    }
+#if APP_BEEPER_ENABLED
+    if(!plug.plugged) beeper_cancel_power(false);
+    if(active && !critical && !held) beeper_cancel_power(true);
+#endif
+    battery_ui_plug_tick(show, now-plug.start_ms);
     if(!critical && !held) {
         if(active) display_power_animation(false, 0);
         active = automatic = false;
@@ -125,6 +151,10 @@ static bool power_animation_tick() {
         active = true;
         started = millis();
         duration = critical ? 1450 : battery_power_key_duration_ms();
+#if APP_BEEPER_ENABLED
+        beeper_page(0,{},VOICE_NONE,true);
+        if(config_save_get(CONFIG_SAVE_OFF_SOUND)) beeper_system(VOICE_OFF);
+#endif
         if(critical) flight_recorder_stop();
     }
     automatic = critical;
@@ -140,7 +170,7 @@ static bool power_animation_tick() {
 }
 
 void loop() {
-    // gps_poll();
+    gps_poll();
     battery_poll();
     // Keep the snapshots stable. The key sampler continues queuing presses.
     if(page_slide_tick()) return;

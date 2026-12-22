@@ -1,5 +1,6 @@
 #include "speed-ui.h"
 #include "dashboard.h"
+#include "needle.h"
 #include "../configui/config-save.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
@@ -111,8 +112,8 @@ lv_obj_t *speed_ui_get_canvas(){
 }
 void speed_ui_draw_at(int page,float speed,int32_t x,int32_t y){
     static int previous=-1;
-    static uint32_t last,started;
-    static int origin=-1,target=-1;
+    static uint32_t last;
+    static dashboard::Needle needle;
     static float phase;
     static dashboard::Frame prior;
     speed_ui_get_canvas();
@@ -132,7 +133,9 @@ void speed_ui_draw_at(int page,float speed,int32_t x,int32_t y){
     uint32_t elapsed=now-last;
     last=now;
     const int index=page==6 ? config_save_get(CONFIG_SAVE_SPEED_RANGE) : page-6;
-    auto frame=dashboard::compose(index,speed,obd::snapshot(),now,time(nullptr));
+    const auto sample=obd::snapshot();
+    auto frame=dashboard::compose(index,speed,sample,now,time(nullptr),
+        config_save_get(CONFIG_SAVE_SPEED_LIMIT),100*config_save_get(CONFIG_SAVE_RPM_HUNDREDS));
     if(entering && themes.current>=0){
         themes.apply(page,Choice::cancel);
         lv_obj_add_flag(popup,LV_OBJ_FLAG_HIDDEN);
@@ -140,17 +143,10 @@ void speed_ui_draw_at(int page,float speed,int32_t x,int32_t y){
     frame.theme=themes.value(page);
     entering=entering || index!=prior.index || frame.theme!=prior.theme;
     // Interpolate only the pointer. The numbers show the newest sample.
-    if(entering || frame.needle<0 || prior.needle<0){
-        origin=target=frame.needle;
-        started=now;
-    }else if(frame.needle!=target){
-        origin=prior.needle;
-        target=frame.needle;
-        started=now;
-    }
-    if(origin!=target && now-started<200){
-        float t=float(now-started)/200;
-        frame.needle=int(origin+(target-origin)*t+.5f);
+    if(index<=3){
+        const auto metric=index==3?obd::Rpm:obd::Speed;
+        uint32_t stamp=std::isfinite(sample.get(metric,now))?sample.stamp[metric]:0;
+        frame.needle=needle.update(frame.needle,stamp,now,entering);
     }
     if(index==4){
         if(entering) phase=0;

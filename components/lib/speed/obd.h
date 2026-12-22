@@ -43,6 +43,37 @@ struct Decoder {
         if(braking && v==0){ data.brake=(now-braking)/1000.f; braking=0; }
     }
     bool parse(const char *cmd,const char *reply,uint32_t now){
+        // One CAN payload: 41 0C rpmHi rpmLo 0D speed. Do not publish
+        // a partial pair or mix fields from different responding ECUs.
+        if(!strcmp(cmd,"010C0D") || !strcmp(cmd,"010C0D1")){
+            char line[16]{};
+            bool found=false;
+            unsigned rpm=0,kmh=0;
+            for(const char *p=reply;*p;){
+                size_t n=0;
+                while(*p && *p!='\r' && *p!='\n' && *p!='>'){
+                    if(*p!=' '){
+                        if(n>=sizeof(line)-1) return false;
+                        line[n++]=*p;
+                    }
+                    ++p;
+                }
+                if(*p) ++p;
+                line[n]=0;
+                if(!n || !strcmp(line,cmd)) continue;
+                if(found || n!=12 || strncmp(line,"410C",4) || strncmp(line+8,"0D",2) ||
+                   strspn(line,"0123456789ABCDEF")!=n || sscanf(line+4,"%4x0D%2x",&rpm,&kmh)!=2)
+                    return false;
+                found=true;
+            }
+            if(!found) return false;
+            speed(kmh,now);
+            data.value[Speed]=kmh;
+            data.value[Rpm]=rpm/4.f;
+            data.stamp[Speed]=data.stamp[Rpm]=now;
+            ++data.received;
+            return true;
+        }
         for(const char *p=reply; *p; ){
             char s[96]={};
             size_t n=0;

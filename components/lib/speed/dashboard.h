@@ -17,7 +17,8 @@ struct Frame {
             !memcmp(field,b.field,sizeof field);
     }
 };
-inline Frame compose(int index,float speed,const obd::Sample &s,uint32_t now,time_t utc){
+inline Frame compose(int index,float speed,const obd::Sample &s,uint32_t now,time_t utc,
+                     int speed_limit=120,int rpm_limit=7000){
     using namespace obd;
     Frame f{index};
     auto value=[&](Metric i){return s.get(i,now);};
@@ -57,7 +58,7 @@ inline Frame compose(int index,float speed,const obd::Sample &s,uint32_t now,tim
         for(int i=0;i<Count;i++) if(i!=Volts && std::isfinite(value(Metric(i)))) valid++;
         put(3,s.online?float(valid):NAN);put(4,value(Codes));
         put(5,speed);put(6,volts,1);put(7,temp);put(8,rpm);
-        f.alarm=(speed>=120?32:0)|(volts<11.8f?64:0)|(temp>=105?128:0)|(rpm>=7000?256:0);
+        f.alarm=(speed>=speed_limit?32:0)|(volts<11.8f?64:0)|(temp>=105?128:0)|(rpm>=rpm_limit?256:0);
     }
     return f;
 }

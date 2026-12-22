@@ -3,7 +3,6 @@
 #include "gps-link-diag.h"
 #include "../pins/pin-config.h"
 #include <Arduino.h>
-#include "driver/gpio.h"
 #include "driver/uart.h"
 
 static constexpr uart_port_t port=UART_NUM_2;
@@ -64,18 +63,14 @@ void gps_start(){
     cfg.stop_bits=UART_STOP_BITS_1;
     cfg.flow_ctrl=UART_HW_FLOWCTRL_DISABLE;
     cfg.source_clk=UART_SCLK_DEFAULT;
-    // Both pins normally belong to USB Serial/JTAG. The ROM download
-    // mode still owns them at reset; only the application uses UART2.
-    gpio_reset_pin((gpio_num_t)PIN_UART2_RX);
-    gpio_reset_pin((gpio_num_t)PIN_UART2_TX);
-    gpio_pullup_dis((gpio_num_t)PIN_UART2_TX);
     if(uart_param_config(port,&cfg)!=ESP_OK ||
-       uart_set_pin(port,UART_PIN_NO_CHANGE,PIN_UART2_RX,UART_PIN_NO_CHANGE,UART_PIN_NO_CHANGE)!=ESP_OK ||
+       uart_set_pin(port,PIN_UART2_TX,PIN_UART2_RX,UART_PIN_NO_CHANGE,UART_PIN_NO_CHANGE)!=ESP_OK ||
        uart_driver_install(port,4096,0,0,nullptr,0)!=ESP_OK) {
         ESP_LOGE("GPS","UART2 init failed");
         return;
     }
     ready=true;
+    ESP_LOGI("GPS","UART2 RX=%d TX=%d scanning NMEA",PIN_UART2_RX,PIN_UART2_TX);
     rate_since=millis();
 }
 
@@ -95,10 +90,7 @@ void gps_poll(){
             if(length && receiver.parse(sentence,now)){
                 ++gpsDiagNmeaLines;
                 last_nmea=now;
-                // Leave USB D+ undriven until a real GPS is detected.
-                if(!locked && uart_set_pin(port,PIN_UART2_TX,UART_PIN_NO_CHANGE,
-                                           UART_PIN_NO_CHANGE,UART_PIN_NO_CHANGE)!=ESP_OK)
-                    ESP_LOGW("GPS","TX unavailable, receive only");
+                if(!locked) ESP_LOGI("GPS","NMEA locked at %u baud",(unsigned)rates[rate_index]);
                 locked=true;
             }
             length=0;
@@ -107,6 +99,7 @@ void gps_poll(){
         }else length=0;
     }
     if(locked && now-last_nmea>5500){
+        ESP_LOGW("GPS","NMEA stopped, scanning again");
         locked=false;
         rate_since=now;
         receiver=Nmea{};
@@ -117,6 +110,13 @@ void gps_poll(){
         uart_flush_input(port);
         length=gpsDiagCurrentLen=gpsDiagLineCount=gpsDiagLineHead=0;
         rate_since=now;
+    }
+    static uint32_t last_report;
+    if(now-last_report>=5000){
+        last_report=now;
+        ESP_LOGI("GPS","baud=%u bytes=%u NMEA=%u locked=%d fix=%d",
+                 (unsigned)rates[rate_index],(unsigned)gpsDiagRxBytes,(unsigned)gpsDiagNmeaLines,
+                 locked && now-last_nmea<=2500,receiver.read(now).fix_valid);
     }
 }
 

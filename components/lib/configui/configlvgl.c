@@ -30,8 +30,9 @@
 
 #include "../gps/gps-link-diag.h"
 #include "../gps/track-recorder.h"
-#define CONFIG_MENU_COUNT 21
-#define CONFIG_CATEGORY_COUNT 5
+#include "../wireless/elm-diag.h"
+#define CONFIG_MENU_COUNT 26
+#define CONFIG_CATEGORY_COUNT 6
 /* Center the selected row, with one well-spaced neighbour above and below. */
 #define CONFIG_MENU_GAP (CONFIG_SCREEN_H / 3)
 #define CONFIG_MENU_CENTER_Y (CONFIG_SCREEN_H / 2)
@@ -111,11 +112,11 @@ static lv_obj_t * gps_link_info_label;
 static lv_obj_t * gps_link_raw_label;
 static lv_timer_t * gps_link_timer;
 
-static lv_obj_t * alarm_screen;
+enum { AIR, SLOPE, DRIVE, POWER_AUDIO, MAP_AUDIO, GROUP_COUNT };
+static lv_obj_t *alarm_pages[GROUP_COUNT], *controls[GROUP_COUNT][4];
+static const int control_count[GROUP_COUNT]={3,3,4,3,2};
 static lv_obj_t * sd_browser_screen;
-static lv_obj_t * pitch_slider, * roll_slider;
-static lv_obj_t * alarm_enable_switch;
-static lv_obj_t * pitch_value_label, * roll_value_label;
+static lv_obj_t *limit_labels[CONFIG_SAVE_ITEM_COUNT];
 
 static lv_obj_t * gyro_link_status_label;
 static lv_obj_t * gyro_link_data_label;
@@ -179,11 +180,20 @@ typedef enum {
     CONFIG_ACTIVE_ROTATION,
     CONFIG_ACTIVE_WIFI,
     CONFIG_ACTIVE_BLE,
-    CONFIG_ACTIVE_STATUS
+    CONFIG_ACTIVE_STATUS,
+    CONFIG_ACTIVE_OBD_LINK,
+    CONFIG_ACTIVE_SLOPE, CONFIG_ACTIVE_DRIVE, CONFIG_ACTIVE_POWER_AUDIO, CONFIG_ACTIVE_MAP_AUDIO
 } config_active_screen_t;
 
 static config_active_screen_t active_config_screen = CONFIG_ACTIVE_MAIN;
 
+static int alarm_group(void)
+{
+    if(active_config_screen==CONFIG_ACTIVE_ALARM) return AIR;
+    if(active_config_screen>=CONFIG_ACTIVE_SLOPE && active_config_screen<=CONFIG_ACTIVE_MAP_AUDIO)
+        return SLOPE + active_config_screen - CONFIG_ACTIVE_SLOPE;
+    return -1;
+}
 static void unit_screen_init(void);
 static void speed_range_screen_init(void);
 static void language_screen_init(void);
@@ -198,6 +208,8 @@ static void apply_brightness(int value, bool commit);
 static void attitude_fusion_screen_init(void);
 static void gyro_link_screen_init(void);
 static void gps_link_screen_init(void);
+static void obd_link_screen_init(void);
+static lv_obj_t *obd_link_screen;
 static void heading_screen_init(void);
 static void track_screen_init(void);
 static void track_screen_update(lv_timer_t * timer);
@@ -229,7 +241,7 @@ static config_menu_item_t menu_items[CONFIG_MENU_COUNT] = {
     {I18N_MENU_GPS_LINK, LV_SYMBOL_WIFI, 0xCA8A04, 0xFACC15, &gps_link_screen, gps_link_screen_init},
     {I18N_MENU_HEADING_DISPLAY, LV_SYMBOL_GPS, 0x0891B2, 0x22D3EE, &heading_screen, heading_screen_init},
     {I18N_MENU_TRACK_RECORDING, LV_SYMBOL_SAVE, 0x16A34A, 0x4ADE80, &track_screen, track_screen_init},
-    {I18N_MENU_ALARM_SETTINGS, LV_SYMBOL_WARNING, 0xDC2626, 0xF87171, &alarm_screen, alarm_screen_init},
+    {I18N_ALARM_AIR, LV_SYMBOL_WARNING, 0xDC2626, 0xF87171, &alarm_pages[AIR], alarm_screen_init},
     {I18N_MENU_SD_BROWSER, LV_SYMBOL_DIRECTORY, 0xB7791F, 0xFACC15, &sd_browser_screen, sd_browser_screen_init},
     {I18N_MENU_GYRO_RECORD, LV_SYMBOL_SAVE, 0xDC2626, 0xF87171, &gyro_record_screen, gyro_record_screen_init},
     {I18N_MENU_BATTERY_DISPLAY, LV_SYMBOL_BATTERY_FULL, 0x16A34A, 0x4ADE80, &battery_display_screen, battery_display_screen_init},
@@ -238,6 +250,11 @@ static config_menu_item_t menu_items[CONFIG_MENU_COUNT] = {
     {I18N_MENU_WIFI, LV_SYMBOL_WIFI, 0x0E7490, 0x67E8F9, &wifi_screen, wifi_screen_init},
     {I18N_MENU_BLE, LV_SYMBOL_BLUETOOTH, 0x2563EB, 0x93C5FD, &ble_screen, ble_screen_init},
     {I18N_MENU_STATUS, LV_SYMBOL_LIST, 0x0E7490, 0x67E8F9, &status_screen, status_screen_init},
+    {I18N_MENU_OBD_LINK, LV_SYMBOL_LIST, 0x0D9488, 0x5EEAD4, &obd_link_screen, obd_link_screen_init},
+    {I18N_ALARM_CAR, LV_SYMBOL_WARNING, 0xC36715, 0, &alarm_pages[SLOPE], alarm_screen_init},
+    {I18N_ALARM_DRIVE, LV_SYMBOL_SETTINGS, 0x0E7490, 0, &alarm_pages[DRIVE], alarm_screen_init},
+    {I18N_VOICE_SYSTEM, LV_SYMBOL_POWER, 0x219653, 0, &alarm_pages[POWER_AUDIO], alarm_screen_init},
+    {I18N_VOICE_MAP, LV_SYMBOL_GPS, 0x2563EB, 0, &alarm_pages[MAP_AUDIO], alarm_screen_init},
 };
 
 typedef struct {
@@ -258,10 +275,13 @@ static const config_category_t categories[CONFIG_CATEGORY_COUNT] = {
 #endif
      {CONFIG_ACTIVE_BRIGHTNESS, CONFIG_ACTIVE_ROTATION, CONFIG_ACTIVE_FPS_DISPLAY,
       CONFIG_ACTIVE_BATTERY_DISPLAY}},
-    {{I18N_MENU_INSTRUMENTS, LV_SYMBOL_GPS, 0x2563EB, 0, NULL, NULL}, 5,
-     {CONFIG_ACTIVE_UNIT, CONFIG_ACTIVE_SPEED_RANGE, CONFIG_ACTIVE_PRESSURE, CONFIG_ACTIVE_HEADING, CONFIG_ACTIVE_ALARM}},
-    {{I18N_MENU_SENSORS, LV_SYMBOL_REFRESH, 0xE14D2A, 0, NULL, NULL}, 4,
-     {CONFIG_ACTIVE_ATTITUDE_ZERO, CONFIG_ACTIVE_ATTITUDE_FUSION, CONFIG_ACTIVE_GYRO_LINK, CONFIG_ACTIVE_GPS_LINK}},
+    {{I18N_VOICE_MENU, LV_SYMBOL_VOLUME_MAX, 0xB45309, 0, NULL, NULL}, 6,
+     {CONFIG_ACTIVE_SOUND, CONFIG_ACTIVE_POWER_AUDIO, CONFIG_ACTIVE_ALARM, CONFIG_ACTIVE_SLOPE,
+      CONFIG_ACTIVE_DRIVE, CONFIG_ACTIVE_MAP_AUDIO}},
+    {{I18N_MENU_INSTRUMENTS, LV_SYMBOL_GPS, 0x2563EB, 0, NULL, NULL}, 4,
+     {CONFIG_ACTIVE_UNIT, CONFIG_ACTIVE_SPEED_RANGE, CONFIG_ACTIVE_PRESSURE, CONFIG_ACTIVE_HEADING}},
+    {{I18N_MENU_SENSORS, LV_SYMBOL_REFRESH, 0xE14D2A, 0, NULL, NULL}, 5,
+     {CONFIG_ACTIVE_ATTITUDE_ZERO, CONFIG_ACTIVE_ATTITUDE_FUSION, CONFIG_ACTIVE_GYRO_LINK, CONFIG_ACTIVE_GPS_LINK, CONFIG_ACTIVE_OBD_LINK}},
     {{I18N_MENU_RECORDS_FILES, LV_SYMBOL_DIRECTORY, 0xB7791F, 0, NULL, NULL}, 3,
      {CONFIG_ACTIVE_GYRO_RECORD, CONFIG_ACTIVE_TRACK, CONFIG_ACTIVE_SD_BROWSER}},
 };
@@ -882,7 +902,8 @@ static int child_control_count(void)
 {
     if(active_config_screen == CONFIG_ACTIVE_GYRO_RECORD) return 1;
     if(active_config_screen == CONFIG_ACTIVE_HEADING) return 1;
-    if(active_config_screen == CONFIG_ACTIVE_ALARM || active_config_screen == CONFIG_ACTIVE_TRACK) return 3;
+    if(alarm_group()>=0) return control_count[alarm_group()];
+    if(active_config_screen == CONFIG_ACTIVE_TRACK) return 3;
 
     if(active_config_screen == CONFIG_ACTIVE_UNIT) {
         return 2;
@@ -910,8 +931,7 @@ static lv_obj_t * child_focus_obj(int index)
     if(active_config_screen == CONFIG_ACTIVE_HEADING) return heading_list;
     if(active_config_screen == CONFIG_ACTIVE_TRACK)
         return index == 0 ? track_mode_list : index == 1 ? track_interval_slider : track_manual_button;
-    if(active_config_screen == CONFIG_ACTIVE_ALARM)
-        return index == 0 ? alarm_enable_switch : index == 1 ? pitch_slider : roll_slider;
+    if(alarm_group()>=0) return controls[alarm_group()][index];
 
     if(active_config_screen == CONFIG_ACTIVE_UNIT) {
         return index == 0 ? unit_speed_list : unit_altitude_list;
@@ -999,14 +1019,19 @@ static void adjust_focused_config_value(int direction)
         audio_beep_play();
         return;
     }
-    if(active_config_screen == CONFIG_ACTIVE_ALARM || active_config_screen == CONFIG_ACTIVE_TRACK) {
-        if(active_config_screen == CONFIG_ACTIVE_ALARM && selected_child_control == 0) {
-            if(lv_obj_has_state(alarm_enable_switch, LV_STATE_CHECKED))
-                lv_obj_remove_state(alarm_enable_switch, LV_STATE_CHECKED);
-            else lv_obj_add_state(alarm_enable_switch, LV_STATE_CHECKED);
-            lv_obj_send_event(alarm_enable_switch, LV_EVENT_VALUE_CHANGED, NULL);
-            return;
+    if(alarm_group()>=0) {
+        lv_obj_t *ctl=child_focus_obj(selected_child_control);
+        if(lv_obj_check_type(ctl,&lv_switch_class)) {
+            lv_obj_set_state(ctl,LV_STATE_CHECKED,!lv_obj_has_state(ctl,LV_STATE_CHECKED));
+            lv_obj_send_event(ctl,LV_EVENT_VALUE_CHANGED,NULL);
+        } else {
+            lv_slider_set_value(ctl,lv_slider_get_value(ctl)+direction,LV_ANIM_OFF);
+            lv_obj_send_event(ctl,LV_EVENT_RELEASED,NULL);
+            audio_beep_play();
         }
+        return;
+    }
+    if(active_config_screen == CONFIG_ACTIVE_TRACK) {
         if(active_config_screen == CONFIG_ACTIVE_TRACK && selected_child_control == 0) {
             set_option_value(track_mode_list, CONFIG_SAVE_TRACK_MODE,
                              config_save_get(CONFIG_SAVE_TRACK_MODE) == 0 ? 1 : 0);
@@ -1017,8 +1042,7 @@ static void adjust_focused_config_value(int direction)
             lv_obj_send_event(track_manual_button, LV_EVENT_CLICKED, NULL);
         }
         else {
-            lv_obj_t * slider = active_config_screen == CONFIG_ACTIVE_ALARM ?
-                (selected_child_control == 1 ? pitch_slider : roll_slider) : track_interval_slider;
+            lv_obj_t * slider = track_interval_slider;
             lv_slider_set_value(slider, lv_slider_get_value(slider) + direction, LV_ANIM_OFF);
             lv_obj_send_event(slider, LV_EVENT_VALUE_CHANGED, NULL);
             lv_obj_send_event(slider, LV_EVENT_RELEASED, NULL);
@@ -1834,7 +1858,6 @@ static void gps_link_update(lv_timer_t * timer)
     gps_link_status_t s;
     gps_link_get_status(&s);
     uint32_t idle_ms = s.idle_ms;
-
     char status[96];
     uint32_t color;
     if(!s.ready) {
@@ -1842,7 +1865,7 @@ static void gps_link_update(lv_timer_t * timer)
         color = LINK_DIAG_COLOR_ERROR;
     }
     else if(s.rx_bytes == 0) {
-        snprintf(status, sizeof(status), "NO DATA - check GPS power/TX wire");
+        snprintf(status, sizeof(status), "NO DATA - check GPS TX");
         color = LINK_DIAG_COLOR_ERROR;
     }
     else if(idle_ms > 2000) {
@@ -1909,17 +1932,177 @@ static void gps_link_screen_event(lv_event_t * e)
 static void gps_link_screen_init(void)
 {
     lv_obj_t * page = create_page_shell(&gps_link_screen);
-    create_calibration_text(page, i18n_get(I18N_MENU_GPS_LINK),
-                            60, 24, CONFIG_SCREEN_W - 120, 40, 0xFFFFFF);
-    /* 字体与菜单接近（22px），占满整屏宽度；原始报文放在下半部分。 */
-    gps_link_status_label = create_diag_label(page, 68, 30, &lv_font_montserrat_22, LINK_DIAG_COLOR_WARN);
-    gps_link_info_label = create_diag_label(page, 100, 108, &lv_font_montserrat_22, LINK_DIAG_COLOR_TEXT);
-    gps_link_raw_label = create_diag_label(page, 212, CONFIG_SCREEN_H - 222,
+    create_calibration_text(page, i18n_get(I18N_MENU_GPS_LINK), 60, 6, 340, 40, 0xFFFFFF);
+    gps_link_status_label = create_diag_label(page, 76, 32, &lv_font_montserrat_22, LINK_DIAG_COLOR_WARN);
+    gps_link_info_label = create_diag_label(page, 112, 108, &lv_font_montserrat_22, LINK_DIAG_COLOR_TEXT);
+    gps_link_raw_label = create_diag_label(page, 228, CONFIG_SCREEN_H - 234,
                                            &lv_font_montserrat_14, 0x38BDF8);
     add_left_return_hotspot(page);
     enable_screen_right_return(page);
     lv_obj_add_event_cb(gps_link_screen, gps_link_screen_event, LV_EVENT_ALL, NULL);
 }
+enum { OBD_VISIBLE = 10 };
+static struct {
+    lv_obj_t *title, *name, *ble, *ecu, *version, *protocol, *version_key, *protocol_key;
+    lv_obj_t *tx, *rx, *hold, *empty, *cmd[OBD_VISIBLE], *reply[OBD_VISIBLE];
+    lv_timer_t *timer;
+    elm_history_t history;
+    uint32_t session;
+    int offset;
+    bool paused;
+    lv_point_t start;
+} monitor;
+
+static void obd_text(lv_obj_t *label, const char *value)
+{
+    if(strcmp(lv_label_get_text(label), value)) lv_label_set_text(label, value);
+}
+
+static void obd_status(lv_obj_t *label, const char *prefix, const char *state, uint32_t color)
+{
+    char text[64];
+    snprintf(text, sizeof text, "%s  %s", prefix, state);
+    if(strcmp(lv_label_get_text(label), text)) {
+        lv_label_set_text(label, text);
+        lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+    }
+}
+
+static void obd_update(lv_timer_t *timer)
+{
+    (void)timer;
+    elm_link_t link;
+    elm_diag_read(&link, monitor.paused ? NULL : &monitor.history);
+    if(link.session != monitor.session) {
+        if(monitor.paused) elm_diag_read(&link, &monitor.history);
+        monitor.session = link.session;
+        monitor.paused = false;
+        monitor.offset = 0;
+    }
+    uint32_t now = esp_timer_get_time() / 1000;
+    bool live = elm_ecu_live(&link, now);
+    bool waiting = !link.responded && now - link.connected_at < 3500;
+    obd_text(monitor.name, link.connected && link.name[0] ? link.name : "--");
+    obd_status(monitor.ble, i18n_get_language()==I18N_LANGUAGE_ZH_CN ? i18n_get(I18N_MENU_BLE) : "BLE",
+               i18n_get(link.connected ? I18N_RAD_ONLINE : I18N_RAD_READY),
+               link.connected ? LINK_DIAG_COLOR_OK : LINK_DIAG_COLOR_ERROR);
+    obd_status(monitor.ecu, "ECU", !link.connected ? "--" :
+               i18n_get(live ? I18N_RAD_ONLINE : waiting ? I18N_OBD_WAIT : I18N_OBD_NO_REPLY),
+               live ? LINK_DIAG_COLOR_OK : waiting || !link.connected ? LINK_DIAG_COLOR_WARN : LINK_DIAG_COLOR_ERROR);
+    obd_text(monitor.version, link.connected && link.version[0] ? link.version : "--");
+    obd_text(monitor.protocol, link.connected && link.protocol[0] ? link.protocol : "--");
+    obd_text(monitor.hold, i18n_get(monitor.paused ? I18N_OBD_RESUME : I18N_OBD_HOLD));
+    obd_text(monitor.empty, monitor.history.count ? "" : i18n_get(I18N_OBD_EMPTY));
+    int first = LV_MAX(0, (int)monitor.history.count - OBD_VISIBLE - monitor.offset);
+    for(int i=0; i<OBD_VISIBLE; ++i) {
+        const elm_line_t *row = elm_history_at(&monitor.history, first+i);
+        obd_text(monitor.cmd[i], row ? row->command : "");
+        obd_text(monitor.reply[i], row ? row->reply : "");
+    }
+}
+
+static void obd_move(int delta)
+{
+    int limit = LV_MAX(0, (int)monitor.history.count - OBD_VISIBLE);
+    monitor.offset = LV_CLAMP(0, monitor.offset + delta, limit);
+    monitor.paused = true;
+    obd_update(NULL);
+}
+
+static void obd_toggle(lv_event_t *e)
+{
+    (void)e;
+    monitor.paused = !monitor.paused;
+    monitor.offset = 0;
+    obd_update(NULL);
+}
+
+static void obd_drag(lv_event_t *e)
+{
+    lv_point_t p;
+    lv_indev_get_point(lv_indev_active(), &p);
+    if(lv_event_get_code(e)==LV_EVENT_PRESSED) monitor.start = p;
+    else {
+        int dy = p.y - monitor.start.y;
+        if(LV_ABS(dy)>36 && LV_ABS(dy)>LV_ABS(p.x - monitor.start.x)) obd_move(dy/29);
+    }
+}
+
+static void obd_screen_event(lv_event_t *e)
+{
+    if(!diag_screen_event_is_self(e)) return;
+    lv_event_code_t code = lv_event_get_code(e);
+    if(code == LV_EVENT_SCREEN_LOAD_START) {
+        monitor.paused = false;
+        monitor.offset = 0;
+        obd_text(monitor.title, i18n_get(I18N_MENU_OBD_LINK));
+        obd_text(monitor.version_key, i18n_get(I18N_OBD_VERSION));
+        obd_text(monitor.protocol_key, i18n_get(I18N_OBD_PROTOCOL));
+        obd_text(monitor.tx, i18n_get(I18N_OBD_TX));
+        obd_text(monitor.rx, i18n_get(I18N_OBD_RX));
+        obd_update(NULL);
+        if(!monitor.timer) monitor.timer = lv_timer_create(obd_update, 140, NULL);
+    } else if(code == LV_EVENT_SCREEN_UNLOADED || code == LV_EVENT_DELETE) {
+        if(monitor.timer) lv_timer_delete(monitor.timer);
+        monitor.timer = NULL;
+    }
+}
+
+static lv_obj_t *obd_label(lv_obj_t *parent, int x, int y, int w, const lv_font_t *font, uint32_t color)
+{
+    lv_obj_t *label = create_calibration_text(parent, "", x, y, w, 32, color);
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_CLIP);
+    return label;
+}
+
+static void obd_link_screen_init(void)
+{
+    lv_obj_t *page = create_page_shell(&obd_link_screen);
+    const uint32_t cyan = 0x46E5ED, muted = 0x9CAFC5;
+    monitor.title = obd_label(page, 14, 5, 205, config_font(), 0xFFFFFF);
+    lv_obj_set_height(monitor.title, 38);
+    monitor.name = obd_label(page, 222, 9, 160, &app_font_22, cyan);
+    monitor.ble = obd_label(page, 14, 44, 180, &app_font_22, muted);
+    monitor.ecu = obd_label(page, 288, 44, 178, &app_font_22, muted);
+    lv_obj_set_style_text_align(monitor.ecu, LV_TEXT_ALIGN_RIGHT, 0);
+    monitor.version_key = obd_label(page, 14, 77, 108, &app_font_22, muted);
+    monitor.protocol_key = obd_label(page, 14, 109, 108, &app_font_22, muted);
+    monitor.version = obd_label(page, 122, 77, 344, &lv_font_montserrat_22, 0xFFFFFF);
+    monitor.protocol = obd_label(page, 122, 109, 344, &lv_font_montserrat_22, 0xFFFFFF);
+    lv_label_set_long_mode(monitor.name, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+    lv_label_set_long_mode(monitor.version, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+    lv_label_set_long_mode(monitor.protocol, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+    monitor.tx = obd_label(page, 14, 149, 120, &app_font_22, muted);
+    monitor.rx = obd_label(page, 143, 149, 206, &app_font_22, muted);
+    monitor.hold = obd_label(page, 363, 141, 103, &app_font_22, cyan);
+    lv_obj_set_height(monitor.hold, 41);
+    lv_obj_set_style_bg_color(monitor.hold, lv_color_hex(0x12383D), 0);
+    lv_obj_set_style_bg_opa(monitor.hold, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(monitor.hold, 10, 0);
+    lv_obj_set_style_pad_top(monitor.hold, 7, 0);
+    lv_obj_set_style_text_align(monitor.hold, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_add_flag(monitor.hold, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(monitor.hold, obd_toggle, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *log = lv_obj_create(page);
+    lv_obj_remove_style_all(log);
+    lv_obj_set_pos(log, 0, 188);
+    lv_obj_set_size(log, 480, 292);
+    lv_obj_remove_flag(log, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(log, obd_drag, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(log, obd_drag, LV_EVENT_RELEASED, NULL);
+    monitor.empty = obd_label(log, 105, 102, 366, &app_font_22, muted);
+    for(int i=0; i<OBD_VISIBLE; ++i) {
+        monitor.cmd[i] = obd_label(log, 14, i*29, 127, &lv_font_montserrat_22, cyan);
+        monitor.reply[i] = obd_label(log, 143, i*29, 332, &lv_font_montserrat_22, LINK_DIAG_COLOR_TEXT);
+    }
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+    lv_obj_add_event_cb(obd_link_screen, obd_screen_event, LV_EVENT_ALL, NULL);
+}
+
 static void setting_slider_label(config_save_item_t item, int value)
 {
     if(item == CONFIG_SAVE_TRACK_INTERVAL) {
@@ -1927,10 +2110,19 @@ static void setting_slider_label(config_save_item_t item, int value)
                               (unsigned long)track_recorder_interval_seconds((uint8_t)value));
     }
     else {
-        lv_label_set_text_fmt(item == CONFIG_SAVE_PITCH_LIMIT ? pitch_value_label : roll_value_label,
-            i18n_get(item == CONFIG_SAVE_PITCH_LIMIT ? I18N_PITCH_LIMIT_FMT : I18N_ROLL_LIMIT_FMT),
-            (unsigned)(value * 5));
+        i18n_text_id_t id = I18N_PITCH_LIMIT_FMT;
+        if(item==CONFIG_SAVE_ROLL_LIMIT) id=I18N_ROLL_LIMIT_FMT;
+        if(item==CONFIG_SAVE_SLOPE_ROLL) id=I18N_ALARM_SIDE_FMT;
+        if(item==CONFIG_SAVE_SPEED_LIMIT) id=I18N_ALARM_SPEED_FMT;
+        if(item==CONFIG_SAVE_RPM_HUNDREDS) id=I18N_ALARM_RPM_FMT;
+        lv_label_set_text_fmt(limit_labels[item],i18n_get(id),
+                              (unsigned)value*(item==CONFIG_SAVE_RPM_HUNDREDS ? 100 : 5));
     }
+}
+
+static int slider_step(config_save_item_t item)
+{
+    return item==CONFIG_SAVE_TRACK_INTERVAL || item==CONFIG_SAVE_RPM_HUNDREDS ? 1 : 5;
 }
 
 static void setting_slider_event(lv_event_t * e)
@@ -1941,10 +2133,10 @@ static void setting_slider_event(lv_event_t * e)
     config_save_item_t item = (config_save_item_t)(intptr_t)lv_event_get_user_data(e);
     int value = lv_slider_get_value(slider);
     if(code != LV_EVENT_VALUE_CHANGED) {
-        uint8_t saved = (uint8_t)(item == CONFIG_SAVE_TRACK_INTERVAL ? value : value * 5);
+        uint8_t saved = (uint8_t)(value * slider_step(item));
         if(!config_save_set(item, saved)) {
             value = config_save_get(item);
-            if(item != CONFIG_SAVE_TRACK_INTERVAL) value /= 5;
+            value /= slider_step(item);
             lv_slider_set_value(slider, value, LV_ANIM_OFF);
         }
     }
@@ -1958,8 +2150,10 @@ static lv_obj_t * create_setting_slider(lv_obj_t * page, int y, config_save_item
     lv_obj_set_size(slider, CONFIG_SCREEN_W - 180, 18);
     lv_obj_set_style_pad_ver(slider, 18, LV_PART_KNOB);
     lv_slider_set_range(slider, 0, item == CONFIG_SAVE_TRACK_INTERVAL ? CONFIG_TRACK_INTERVAL_COUNT - 1 : 9);
+    if(item==CONFIG_SAVE_SPEED_LIMIT) lv_slider_set_range(slider,4,48);
+    if(item==CONFIG_SAVE_RPM_HUNDREDS) lv_slider_set_range(slider,10,90);
     int value = config_save_get(item);
-    if(item != CONFIG_SAVE_TRACK_INTERVAL) value /= 5;
+    value /= slider_step(item);
     lv_slider_set_value(slider, value, LV_ANIM_OFF);
     lv_obj_add_event_cb(slider, setting_slider_event, LV_EVENT_ALL, (void *)(intptr_t)item);
     setting_slider_label(item, value);
@@ -1977,41 +2171,61 @@ static void heading_screen_init(void)
 }
 
 
-static void alarm_enable_event(lv_event_t * e)
+static void alarm_enable_event(lv_event_t *e)
 {
-    if(lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
-    bool enabled = lv_obj_has_state(alarm_enable_switch, LV_STATE_CHECKED);
-    if(!config_save_set(CONFIG_SAVE_ALARM_ENABLE, enabled ? 1 : 0)) {
-        if(config_save_get(CONFIG_SAVE_ALARM_ENABLE)) lv_obj_add_state(alarm_enable_switch, LV_STATE_CHECKED);
-        else lv_obj_remove_state(alarm_enable_switch, LV_STATE_CHECKED);
-        return;
-    }
-    // Disabling clears the warning immediately, bypassing the normal clear delay.
-    if(!enabled) attitude_alarm_update(false, 0.0f, 0.0f, lv_tick_get());
+    lv_obj_t *sw=lv_event_get_target(e);
+    config_save_item_t key=(config_save_item_t)(intptr_t)lv_event_get_user_data(e);
+    if(!config_save_set(key,lv_obj_has_state(sw,LV_STATE_CHECKED)))
+        lv_obj_set_state(sw,LV_STATE_CHECKED,config_save_get(key)!=0);
     audio_beep_play();
+}
+
+static lv_obj_t *alert_switch(lv_obj_t *page, int y, i18n_text_id_t text, config_save_item_t key)
+{
+    create_calibration_text(page,i18n_get(text),65,y,250,40,0xFFFFFF);
+    lv_obj_t *sw=lv_switch_create(page);
+    lv_obj_set_pos(sw,337,y);
+    lv_obj_set_size(sw,62,34);
+    if(config_save_get(key)) lv_obj_add_state(sw,LV_STATE_CHECKED);
+    lv_obj_add_event_cb(sw,alarm_enable_event,LV_EVENT_VALUE_CHANGED,(void *)(intptr_t)key);
+    return sw;
+}
+
+static lv_obj_t *limit_control(lv_obj_t *page,int y,config_save_item_t key)
+{
+    limit_labels[key]=create_calibration_text(page,"",65,y,350,40,0xFFFFFF);
+    return create_setting_slider(page,y+56,key);
 }
 
 static void alarm_screen_init(void)
 {
-    lv_obj_t * page = create_page_shell(&alarm_screen);
-    create_calibration_text(page, i18n_get(I18N_MENU_ALARM_SETTINGS),
-                            80, 35, CONFIG_SCREEN_W - 120, 40, 0xFFFFFF);
-    create_calibration_text(page, i18n_get(I18N_ALARM_ENABLE), 90, 100, 240, 40, 0xFFFFFF);
-    alarm_enable_switch = lv_switch_create(page);
-    lv_obj_set_pos(alarm_enable_switch, CONFIG_SCREEN_W - 130, 100);
-    lv_obj_set_size(alarm_enable_switch, 60, 32);
-    if(config_save_get(CONFIG_SAVE_ALARM_ENABLE)) lv_obj_add_state(alarm_enable_switch, LV_STATE_CHECKED);
-    lv_obj_add_event_cb(alarm_enable_switch, alarm_enable_event, LV_EVENT_VALUE_CHANGED, NULL);
-    pitch_value_label = create_calibration_text(page, "", 90, 166, CONFIG_SCREEN_W - 140, 40, 0xFFFFFF);
-    pitch_slider = create_setting_slider(page, 222, CONFIG_SAVE_PITCH_LIMIT);
-    roll_value_label = create_calibration_text(page, "", 90, 276, CONFIG_SCREEN_W - 140, 40, 0xFFFFFF);
-    roll_slider = create_setting_slider(page, 332, CONFIG_SAVE_ROLL_LIMIT);
-    create_calibration_text(page, i18n_get(I18N_ALARM_RANGE_HINT),
-                            85, 385, CONFIG_SCREEN_W - 120, 80, 0xCBD5E1);
-    add_left_return_hotspot(page);
-    enable_screen_right_return(page);
+    const i18n_text_id_t titles[]={I18N_ALARM_AIR,I18N_ALARM_CAR,I18N_ALARM_DRIVE,I18N_VOICE_SYSTEM,I18N_VOICE_MAP};
+    for(int g=0;g<GROUP_COUNT;g++){
+        lv_obj_t *page=create_page_shell(&alarm_pages[g]);
+        lv_obj_t **c=controls[g];
+        create_calibration_text(page,i18n_get(titles[g]),60,35,360,42,0x00FFFF);
+        if(g==AIR || g==SLOPE){
+            c[0]=alert_switch(page,104,I18N_ALARM_ENABLE,g==AIR?CONFIG_SAVE_ALARM_ENABLE:CONFIG_SAVE_SLOPE_ENABLE);
+            c[1]=limit_control(page,173,g==AIR?CONFIG_SAVE_PITCH_LIMIT:CONFIG_SAVE_SLOPE_PITCH);
+            c[2]=limit_control(page,290,g==AIR?CONFIG_SAVE_ROLL_LIMIT:CONFIG_SAVE_SLOPE_ROLL);
+        } else if(g==DRIVE){
+            c[0]=alert_switch(page,95,I18N_VOICE_SPEED,CONFIG_SAVE_SPEED_ENABLE);
+            c[1]=limit_control(page,146,CONFIG_SAVE_SPEED_LIMIT);
+            c[2]=alert_switch(page,257,I18N_VOICE_RPM,CONFIG_SAVE_RPM_ENABLE);
+            c[3]=limit_control(page,310,CONFIG_SAVE_RPM_HUNDREDS);
+        } else if(g==POWER_AUDIO){
+            c[0]=alert_switch(page,125,I18N_VOICE_START,CONFIG_SAVE_START_SOUND);
+            c[1]=alert_switch(page,219,I18N_VOICE_OFF,CONFIG_SAVE_OFF_SOUND);
+            c[2]=alert_switch(page,313,I18N_VOICE_PLUG,CONFIG_SAVE_PLUG_SOUND);
+        } else {
+            c[0]=alert_switch(page,135,I18N_VOICE_MODE,CONFIG_SAVE_MAP_SOUND);
+            c[1]=alert_switch(page,229,I18N_VOICE_FIX,CONFIG_SAVE_FIX_SOUND);
+            create_calibration_text(page,i18n_get(I18N_VOICE_REPEAT),80,306,320,90,0xCBD5E1);
+        }
+        add_left_return_hotspot(page);
+        enable_screen_right_return(page);
+    }
 }
-
 
 static void track_manual_event(lv_event_t * e)
 {
@@ -2252,6 +2466,7 @@ void configlvgl_show_main_immediate(void)
 
 void configlvgl_button_next(void)
 {
+    if(active_config_screen == CONFIG_ACTIVE_OBD_LINK) { obd_move(-5); return; }
     if(active_config_screen == CONFIG_ACTIVE_SD_BROWSER) { sd_browser_ui_move(1); return; }
     if(active_config_screen == CONFIG_ACTIVE_MAIN) {
         audio_beep_play();
@@ -2264,6 +2479,7 @@ void configlvgl_button_next(void)
 
 void configlvgl_button_prev(void)
 {
+    if(active_config_screen == CONFIG_ACTIVE_OBD_LINK) { obd_move(5); return; }
     if(active_config_screen == CONFIG_ACTIVE_SD_BROWSER) { sd_browser_ui_move(-1); return; }
     if(active_config_screen == CONFIG_ACTIVE_MAIN) {
         audio_beep_play();
@@ -2276,6 +2492,7 @@ void configlvgl_button_prev(void)
 
 void configlvgl_button_confirm(void)
 {
+    if(active_config_screen == CONFIG_ACTIVE_OBD_LINK) { obd_toggle(NULL); return; }
     if(active_config_screen == CONFIG_ACTIVE_GYRO_RECORD) { gyro_record_toggle(); return; }
     if(active_config_screen == CONFIG_ACTIVE_SD_BROWSER) { sd_browser_ui_confirm(); return; }
     if(active_config_screen == CONFIG_ACTIVE_MAIN) {
@@ -2362,7 +2579,8 @@ static void refresh_language_async(void * user_data)
     lv_obj_t * old_track_screen = track_screen;
     lv_obj_t * old_gps_link_screen = gps_link_screen;
     lv_obj_t * old_gyro_record_screen = gyro_record_screen;
-    lv_obj_t * old_alarm_screen = alarm_screen;
+    lv_obj_t *old_alerts[GROUP_COUNT];
+    memcpy(old_alerts,alarm_pages,sizeof old_alerts);
     lv_obj_t * old_sd_browser_screen = sd_browser_screen;
 
     main_screen_init();
@@ -2409,7 +2627,7 @@ static void refresh_language_async(void * user_data)
     lv_obj_delete(old_gps_link_screen);
     lv_obj_delete(old_gyro_record_screen);
     
-    lv_obj_delete(old_alarm_screen);
+    for(int g=0;g<GROUP_COUNT;g++) lv_obj_delete(old_alerts[g]);
     
     lv_obj_delete(old_sd_browser_screen);
 }

@@ -52,7 +52,7 @@ idf_component_register(
 
     "gyro/qmi.cpp"
     INCLUDE_DIRS "."
-    EMBED_FILES "speed/dash.bin"
+    EMBED_FILES "speed/dash.bin" "audio/voices.bin"
     REQUIRES waveshare__esp32_s3_touch_amoled_2_16 esp_lcd_touch 
 	arduino-esp32 
 	lvgl

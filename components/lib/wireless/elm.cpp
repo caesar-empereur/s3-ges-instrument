@@ -1,4 +1,6 @@
 #include "elm.h"
+#include "elm-poll.h"
+#include "elm-trace.h"
 #include "bluetooth.h"
 #include "../speed/obd.h"
 #include "esp_timer.h"
@@ -17,8 +19,17 @@ bool verified;
 char response[256];
 size_t used;
 const char *pending;
-unsigned step,slow;
-const char *const auxiliary[]={"0105","ATRV","012F","015C","015E","0144","010B","0133","0101"};
+unsigned step;
+obd::PollPlan plan;
+obd::Trace trace;
+bool queryProtocol;
+void logReply(const char *cmd,const char *text,bool ok,uint32_t now){
+    portENTER_CRITICAL(&lock);
+    trace.record(cmd,text,ok,now);
+    portEXIT_CRITICAL(&lock);
+}
+uint32_t windowStart;
+unsigned speeds,rpms;
 void publish(){
     portENTER_CRITICAL(&lock);
     published=decoder.data;
@@ -31,15 +42,23 @@ void schedule(unsigned ms){
 // command until the previous ELM prompt, except for timeout recovery.
 void poll(ble_npl_event *){
     if(conn==BLE_HS_CONN_HANDLE_NONE || !decoder.data.online) return;
-    if(pending) ESP_LOGW("OBD","%s timeout",pending);
-    unsigned phase=step++%5;
-    pending=phase==4 ? auxiliary[slow++%(sizeof auxiliary/sizeof auxiliary[0])] : (phase%2 ? "010C":"010D");
-    char cmd[8];
+    uint32_t now=esp_timer_get_time()/1000;
+    if(pending){
+        ESP_LOGW("OBD","%s timeout",pending);
+        logReply(pending,"[TIMEOUT]",false,now);
+        if(strcmp(pending,"ATI")) plan.complete(pending,false,nullptr,now);
+    }
+    // Identify the adapter once without advancing the ECU polling sequence.
+    if(step==1) pending="ATI";
+    else if(queryProtocol){pending="ATDP";queryProtocol=false;}
+    else pending=plan.next(now);
+    ++step;
+    char cmd[10];
     int len=snprintf(cmd,sizeof cmd,"%s\r",pending);
     used=0;
     int rc=ble_gattc_write_no_rsp_flat(conn,tx,cmd,len);
     if(rc) ESP_LOGW("OBD","write rc=%d",rc);
-    schedule(step==1 ? 12000 : 2500);
+    schedule(step==1 ? 12000 : plan.combined() && !strncmp(pending,"010C0D",6) ? 1000 : 2500);
 }
 int subscribed(uint16_t c,const ble_gatt_error *err,ble_gatt_attr *,void *){
     if(c!=conn || err->status) return 0;
@@ -70,14 +89,26 @@ obd::Sample obd::snapshot(){
     portEXIT_CRITICAL(&lock);
     return copy;
 }
-void elm_start(uint16_t c){
+extern "C" void elm_diag_read(elm_link_t *link,elm_history_t *history){
+    portENTER_CRITICAL(&lock);
+    *link=trace.link;
+    if(history) *history=trace.history;
+    portEXIT_CRITICAL(&lock);
+}
+void elm_start(uint16_t c,const char *name){
     if(!initialized){
         ble_npl_callout_init(&timer,nimble_port_get_dflt_eventq(),poll,nullptr);
         initialized=true;
     }
     conn=c;
+    portENTER_CRITICAL(&lock);
+    trace.connect(name,esp_timer_get_time()/1000);
+    portEXIT_CRITICAL(&lock);
+    queryProtocol=false;
     verified=false;
-    step=slow=tx=rx=0;
+    step=tx=rx=0;
+    plan={};
+    windowStart=speeds=rpms=0;
     pending=nullptr;
     float bootTrip=decoder.data.bootTrip;
     decoder={};
@@ -87,6 +118,9 @@ void elm_start(uint16_t c){
 void elm_stop(){
     if(initialized) ble_npl_callout_stop(&timer);
     conn=BLE_HS_CONN_HANDLE_NONE;
+    portENTER_CRITICAL(&lock);
+    trace.disconnect();
+    portEXIT_CRITICAL(&lock);
     pending=nullptr;
     decoder.data.online=false;
     publish();
@@ -102,17 +136,40 @@ void elm_receive(const ble_gap_event *e){
                 continue;
             }
             response[used]=0;
-            bool ok=decoder.parse(pending,response,esp_timer_get_time()/1000);
-            if(ok) publish();
+            uint32_t now=esp_timer_get_time()/1000;
+            bool identify=!strcmp(pending,"ATI");
+            bool protocol=!strcmp(pending,"ATDP");
+            bool ok=!identify && !protocol && decoder.parse(pending,response,now);
+            logReply(pending,response,ok,now);
+            auto previous=plan.mode;
+            if(!identify) plan.complete(pending,ok,response,now);
+            if(identify || protocol) ESP_LOGI("OBD","%s %s",pending,response);
+            if(previous!=plan.mode) ESP_LOGI("OBD","poll mode=%d after %s",int(plan.mode),pending);
+            if(ok){
+                publish();
+                if(!windowStart) windowStart=now;
+                if(decoder.data.stamp[obd::Speed]==now) ++speeds;
+                if(decoder.data.stamp[obd::Rpm]==now) ++rpms;
+            }
+            if(windowStart && now-windowStart>=3000){
+                ble_gap_conn_desc desc{};
+                ble_gap_conn_find(conn,&desc);
+                ESP_LOGI("OBD","rate speed=%u rpm=%u in %u ms BLE=%u us",speeds,rpms,
+                         unsigned(now-windowStart),unsigned(desc.conn_itvl)*1250);
+                windowStart=now;
+                speeds=rpms=0;
+            }
             // ATRV alone only proves the adapter has power. Wait for ECU data.
             if(ok && !verified && pending[0]=='0' && pending[1]=='1'){
                 verified=true;
+                // The first request may have timed out before a vehicle was available.
+                queryProtocol=plan.mode==obd::PollPlan::single;
                 ble_obd_verified();
             }
-            if(step<6 || step%25==0) ESP_LOGI("OBD","%s valid=%d speed=%.0f rpm=%.0f samples=%lu",
+            if((step<6 || step%50==0) && !identify && !protocol) ESP_LOGI("OBD","%s valid=%d speed=%.0f rpm=%.0f samples=%lu",
                 pending,ok,decoder.data.value[obd::Speed],decoder.data.value[obd::Rpm],(unsigned long)decoder.data.received);
             pending=nullptr;
-            schedule(8);
+            schedule(1);
             return;
         }
     }

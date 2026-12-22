@@ -24,6 +24,7 @@ typedef struct {
     bool low_warning;
     bool shutdown_warning;
     bool discharging;
+    bool charging;
     /* VBUS presence is not proof of charging. */
     bool external_power_known;
     bool external_power_present;

@@ -1,5 +1,6 @@
 #include "../components/lib/speed/dashboard.h"
 #include "../components/lib/speed/theme.h"
+#include "../components/lib/speed/needle.h"
 #include <cassert>
 static uint8_t assets[3750204];
 static uint16_t frame[480*480];
@@ -10,6 +11,20 @@ static void mark(int x,int y,int right,int bottom){
     for(int j=y;j<=bottom;j++)for(int i=x;i<=right;i++) damaged[j*480+i]=true;
 }
 int main(){
+    dashboard::Needle needle;
+    assert(needle.update(0,100,100)==0);
+    assert(needle.update(300,140,140)==0 && needle.duration==50);
+    assert(needle.update(300,140,165)==150);
+    assert(needle.update(100,180,180)==240);
+    assert(needle.update(100,180,230)==100);
+    assert(needle.update(-1,0,300)==-1);
+    assert(needle.update(0,400,400)==0);
+    assert(needle.update(300,650,650)==0 && needle.duration==300);
+    assert(needle.update(300,650,900)==250);
+    assert(needle.update(1000,910,910,true)==1000);
+    assert(needle.update(0,0xfffffff0,0xfffffff0,true)==0);
+    assert(needle.update(100,24,24)==0 && needle.duration==50);
+    assert(needle.update(100,24,74)==100);
     FILE *src=fopen("components/lib/speed/dash.bin","rb");
     assert(src && fread(assets,1,sizeof assets,src)==sizeof assets);
     assert(fgetc(src)==EOF);
@@ -115,6 +130,7 @@ int main(){
     s.value[obd::Volts]=11.7;
     s.value[obd::Coolant]=105;
     assert(dashboard::compose(6,120,s,200,0).alarm==480);
+    assert((dashboard::compose(6,120,s,200,0,130,9000).alarm & (32|256))==0);
     assert(dashboard::compose(3,129,s,200,0).needle==840);
     s.value[obd::Rpm]=3000;
     assert(dashboard::compose(3,129,s,200,0).needle==360);

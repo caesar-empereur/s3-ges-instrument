@@ -9,6 +9,7 @@
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
 #include "elm.h"
+#include "yk20.h"
 #include "host/util/util.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
@@ -25,6 +26,11 @@ struct Peer {
     uint8_t address[7]; // 6 bytes plus BLE address type
 };
 Peer selected{},verified{};
+yk20::Filter remote;
+std::atomic<uint32_t> pagePress{0};
+std::atomic<bool> obdSeen{false};
+uint8_t watchAddress[7]{}; // Protected by state.edit(), like selected.
+std::atomic<bool> backgroundScan{false};
 // Only the radio worker touches the saved profile and retry timers.
 Peer saved{};
 bool retry=false;
@@ -60,7 +66,8 @@ void address(char *dst,size_t len,const uint8_t *a){
     snprintf(dst,len,"%02X:%02X:%02X:%02X:%02X:%02X",a[5],a[4],a[3],a[2],a[1],a[0]);
 }
 void advertise(){
-    if(!enabled || !synced || handle!=BLE_HS_CONN_HANDLE_NONE || ble_gap_disc_active() || ble_gap_conn_active()) return;
+    if(!enabled || !synced || handle!=BLE_HS_CONN_HANDLE_NONE || ble_gap_conn_active()) return;
+    if(!backgroundScan && ble_gap_disc_active()) return;
     ble_hs_adv_fields fields{};
     fields.flags=BLE_HS_ADV_F_DISC_GEN|BLE_HS_ADV_F_BREDR_UNSUP;
     fields.name=(uint8_t*)name;
@@ -91,13 +98,55 @@ int deviceName(uint16_t c,const ble_gatt_error *err,ble_gatt_attr *attr,void *){
         strlcpy(s.peer,label,sizeof s.peer);
         startElm=isElm(label);
     });
-    if(startElm) elm_start(c);
+    if(startElm) elm_start(c,label);
     return 0;
+}
+void remoteReport(const ble_gap_disc_desc &d){
+    if(d.addr.type!=BLE_ADDR_PUBLIC || memcmp(d.addr.val,yk20::address,6)) return;
+    uint32_t now=esp_timer_get_time()/1000;
+    if(remote.accept(d.addr.val,d.data,d.length_data,now)){
+        pagePress.store(now ? now : 1);
+        ESP_LOGI("YK20","event=%02X rssi=%d",d.data[11],d.rssi);
+    }
+}
+// Never put background reports in the manual scan list or touch LVGL here.
+int monitorEvent(ble_gap_event *e,void *){
+    if(e->type!=BLE_GAP_EVENT_DISC || !enabled) return 0;
+    auto &d=e->disc;
+    remoteReport(d);
+    if(handle==BLE_HS_CONN_HANDLE_NONE &&
+       (d.event_type==BLE_HCI_ADV_RPT_EVTYPE_ADV_IND ||
+        d.event_type==BLE_HCI_ADV_RPT_EVTYPE_DIR_IND)){
+        state.edit([&](auto &){
+            if(d.addr.type==watchAddress[6] && !memcmp(d.addr.val,watchAddress,6)) obdSeen=true;
+        });
+    }
+    return 0;
+}
+void stopMonitor(){
+    if(backgroundScan && ble_gap_disc_active()) ble_gap_disc_cancel();
+    backgroundScan=false;
+    obdSeen=false;
+}
+void startMonitor(){
+    if(ble_gap_disc_active() || ble_gap_conn_active()) return;
+    state.edit([](auto &){memcpy(watchAddress,saved.address,sizeof watchAddress);});
+    ble_gap_disc_params scan{};
+    scan.passive=1;
+    scan.filter_duplicates=0;
+    // 30 ms in each 100 ms. Repeated broadcasts tolerate gaps for BLE/Wi-Fi.
+    scan.itvl=160;
+    scan.window=48;
+    int rc=ble_gap_disc(own,BLE_HS_FOREVER,&scan,monitorEvent,nullptr);
+    backgroundScan=rc==0;
+    if(rc) ESP_LOGW("YK20","scan rc=%d",rc);
+    else ESP_LOGI("YK20","listening, BLE link=%d",handle!=BLE_HS_CONN_HANDLE_NONE);
 }
 int event(ble_gap_event *e,void *){
     switch(e->type){
     case BLE_GAP_EVENT_DISC:{
         auto &d=e->disc;
+        remoteReport(d);
         bool joinable=d.event_type==BLE_HCI_ADV_RPT_EVTYPE_ADV_IND ||
                       d.event_type==BLE_HCI_ADV_RPT_EVTYPE_DIR_IND;
         ble_hs_adv_fields fields{};
@@ -148,7 +197,7 @@ int event(ble_gap_event *e,void *){
             static const ble_uuid16_t device=BLE_UUID16_INIT(0x2a00);
             ble_gattc_read_by_uuid(handle,1,65535,&device.u,deviceName,nullptr);
         }
-        else if(central && isElm(peer.name)) elm_start(handle);
+        else if(central && isElm(peer.name)) elm_start(handle,peer.name);
         break;
     }
     case BLE_GAP_EVENT_NOTIFY_RX:
@@ -191,11 +240,11 @@ void connectPeer(const Peer &p,bool automatic){
     ble_addr_t addr{};
     memcpy(addr.val,p.address,6);
     addr.type=p.address[6];
-    // OBD sends short request/response pairs. Ask for 15–25 ms intervals.
+    // OBD sends short request/response pairs. Ask for 7.5–10 ms intervals.
     ble_gap_conn_params fast{};
     fast.scan_itvl=fast.scan_window=BLE_GAP_SCAN_FAST_WINDOW;
-    fast.itvl_min=12;
-    fast.itvl_max=20;
+    fast.itvl_min=6;
+    fast.itvl_max=8;
     fast.supervision_timeout=256;
     ESP_LOGI("wireless","BLE %s %s",automatic?"reconnect":"join",p.name);
     int rc=ble_gap_connect(own,&addr,automatic?4000:12000,isElm(p.name)?&fast:nullptr,event,nullptr);
@@ -230,18 +279,30 @@ int start(){
 }
 }
 void ble_snapshot(radio_state_t *out){state.read(out);}
+bool ble_monitor_pending(){
+    // While initiating a connection NimBLE cannot scan. Resume promptly
+    // after the connection completes, without polling rapidly in steady state.
+    return enabled && synced && !backgroundScan && !ble_gap_disc_active();
+}
+bool ble_take_page_press(){
+    uint32_t stamp=pagePress.exchange(0);
+    return stamp && enabled && (uint32_t)(esp_timer_get_time()/1000)-stamp<750;
+}
 void ble_restore(){
     nvs_handle_t h;
-    if(nvs_open("obd_ble",NVS_READONLY,&h)!=ESP_OK) return;
     Peer p{};
-    size_t size=sizeof p;
-    esp_err_t rc=nvs_get_blob(h,"peer_v1",&p,&size);
-    nvs_close(h);
-    if(rc!=ESP_OK || size!=sizeof p || p.name[39] || !isElm(p.name) || p.address[6]>3) return;
     radio_device_t d{};
-    strlcpy(d.name,p.name,sizeof d.name);
-    memcpy(d.address,p.address,sizeof d.address);
-    if(!radio_submit(true,RADIO_ENABLE,&d,nullptr)) ESP_LOGW("wireless","OBD restore enqueue failed");
+    if(nvs_open("obd_ble",NVS_READONLY,&h)==ESP_OK){
+        size_t size=sizeof p;
+        esp_err_t rc=nvs_get_blob(h,"peer_v1",&p,&size);
+        nvs_close(h);
+        if(rc==ESP_OK && size==sizeof p && !p.name[39] && isElm(p.name) && p.address[6]<=3){
+            strlcpy(d.name,p.name,sizeof d.name);
+            memcpy(d.address,p.address,sizeof d.address);
+        }
+    }
+    // The remote also works without a saved or powered OBD adapter.
+    if(!radio_submit(true,RADIO_ENABLE,&d,nullptr)) ESP_LOGW("wireless","BLE startup enqueue failed");
 }
 void ble_obd_verified(){
     state.edit([](auto &s){if(s.connected && isElm(selected.name)) verified=selected;});
@@ -261,11 +322,15 @@ void ble_tick(){
         delaySeconds=2;
         ESP_LOGI("wireless","OBD data verified: %s",p.name);
     }
+    startMonitor();
     if(!retry) return;
     uint32_t now=esp_timer_get_time()/1000;
     if(handle!=BLE_HS_CONN_HANDLE_NONE){due=now+2000;return;}
-    if(ble_gap_disc_active() || ble_gap_conn_active()) return;
+    if(ble_gap_conn_active()) return;
     if(due && int32_t(now-due)<0) return;
+    // Don't leave the remote deaf for repeated 4 s attempts at an absent OBD.
+    if(backgroundScan ? !obdSeen.exchange(false) : ble_gap_disc_active()) return;
+    stopMonitor();
     connectPeer(saved,true);
     // Allow four seconds for the attempt, then back off when out of range.
     due=now+4000+delaySeconds*1000;
@@ -280,6 +345,7 @@ void ble_command(radio_op_t op,const radio_device_t &device){
         if(pending.name[0]) remember(pending);
         if(op==RADIO_DISABLE) enabled=false;
         if(synced){
+            stopMonitor();
             if(ble_gap_disc_active()) ble_gap_disc_cancel();
             if(ble_gap_conn_active()) ble_gap_conn_cancel();
             if(ble_gap_adv_active()) ble_gap_adv_stop();
@@ -311,6 +377,7 @@ void ble_command(radio_op_t op,const radio_device_t &device){
     }
     if(!synced || !enabled || handle!=BLE_HS_CONN_HANDLE_NONE) return;
     // A manual scan or join always takes precedence over a scheduled retry.
+    stopMonitor();
     retry=false;
     if(ble_gap_conn_active()){
         ble_gap_conn_cancel();

@@ -53,6 +53,7 @@ static battery_status_t sample_pmu(void)
     // Even a current-limited VBUS should inhibit software power-off.
     s.external_power_present = (flags[0] & 0x20) != 0;
     s.discharging = (flags[1] >> 5) == 2;
+    s.charging = s.external_power_present && (flags[0] & 8) && (flags[1] >> 5) == 1;
     if(!(flags[0] & 8)) s.state = BATTERY_STATE_ABSENT;
     else if(read_pmu(0x34, mv, 2) && read_pmu(0xa4, &pct, 1) && pct <= 100) {
         s.voltage_mv = s.sample_voltage_mv = ((mv[0] & 31) << 8) | mv[1];
@@ -66,11 +67,21 @@ static battery_status_t sample_pmu(void)
 
 void battery_poll(void)
 {
-    static int64_t next;
+    static int64_t next, next_vbus;
     int64_t now = esp_timer_get_time();
-    if(!pmu || now < next) return;
+    if(!pmu || now < next_vbus) return;
+    next_vbus = now + 120000;
+    // Fast plug detection must not advance the one-second shutdown policy.
+    if(now < next) {
+        uint8_t flags;
+        if(!ready || !read_pmu(0, &flags, 1) ||
+           (status.external_power_known && !!(flags & 0x20) == status.external_power_present)) return;
+        status = sample_pmu();
+        if(!battery_critical(&status)) policy.critical_samples = 0;
+        return;
+    }
     if(now - next > 1500000) policy.critical_samples = 0;
-    next = now + 1000000;
+    next = next && now - next < 120000 ? next + 1000000 : now + 1000000;
     status = sample_pmu();
     battery_policy_step(&policy, &status);
 }
