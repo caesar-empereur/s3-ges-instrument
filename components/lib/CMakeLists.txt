@@ -5,6 +5,7 @@ idf_component_register(
     SRCS 
     ${APP_FONT_SRCS}
     "font/inclinometer-digits-72.c"
+    "font/gps-digits-104.c"
 
     "button/button.cpp"
 
