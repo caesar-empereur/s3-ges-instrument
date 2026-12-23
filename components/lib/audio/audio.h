@@ -13,10 +13,16 @@ static inline bool audio_is_ready(void) { return false; }
 static inline void audio_set_enabled(bool enabled) { (void)enabled; }
 static inline void audio_set_volume(uint8_t volume) { (void)volume; }
 static inline void audio_beep_play(void) {}
+static inline void audio_menu_tick(void) {}
 
 #else
 #include "beeper.h"
 #include "../configui/config-save.h"
+
+static inline void audio_menu_tick(void)
+{
+    beeper_menu_tick();
+}
 
 static inline void audio_init(void)
 {

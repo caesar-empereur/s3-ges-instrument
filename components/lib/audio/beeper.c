@@ -17,7 +17,7 @@ static portMUX_TYPE lock=portMUX_INITIALIZER_UNLOCKED;
 // Only the audio task touches the codec. The UI publishes current conditions,
 // so a stale alarm can never sit in a queue behind a long announcement.
 typedef struct {
-    bool enabled,click,english;
+    bool enabled,click,tick,english;
     uint8_t volume;
     int page;
     voice_id_t system,map,fix;
@@ -30,7 +30,7 @@ bool beeper_ready(void){return worker!=NULL;}
 void beeper_set_enabled(bool on){
     portENTER_CRITICAL(&lock);
     req.enabled=on;
-    if(!on){req.system=req.map=req.fix=VOICE_NONE;req.click=false;}
+    if(!on){req.system=req.map=req.fix=VOICE_NONE;req.click=req.tick=false;}
     portEXIT_CRITICAL(&lock);
 }
 void beeper_set_volume(uint8_t v){
@@ -41,6 +41,12 @@ void beeper_set_volume(uint8_t v){
 void beeper_play_click(void){
     portENTER_CRITICAL(&lock);
     req.click=req.enabled && req.volume;
+    portEXIT_CRITICAL(&lock);
+}
+void beeper_menu_tick(void){
+    // Coalesce changes within one audio block. Never queue a tail of ticks.
+    portENTER_CRITICAL(&lock);
+    req.tick=req.enabled && req.volume && req.page==0;
     portEXIT_CRITICAL(&lock);
 }
 void beeper_system(voice_id_t id){
@@ -64,6 +70,7 @@ void beeper_page(int page,alert_t warning,voice_id_t prompt,bool fix){
     portENTER_CRITICAL(&lock);
     if(page!=req.page) req.map=req.fix=VOICE_NONE;
     req.page=page;
+    if(page!=0) req.tick=false;
     req.english=en;
     req.alarm=warning;
     if(fix) req.fix=VOICE_NONE;
@@ -106,6 +113,17 @@ static void drop(int16_t *mono,int ms){
         mono[j]=(int)(6200*(1-4*t)*(1-4*t)*sinf(phase));
     }
 }
+// One 10 ms block at 16 kHz. A sharp strike and a quieter, lower rebound.
+static void menu_tick(int16_t *mono){
+    for(int j=0;j<160;j++){
+        float t=j/16000.f;
+        float a=1.f-j/160.f;
+        float sample=a*a*a*(4500.f*sinf(6.2831853f*2050*t)+
+                             2600.f*sinf(6.2831853f*3470*t));
+        if(j>=48) sample+=4300.f*a*a*sinf(6.2831853f*1080*(j-48)/16000.f);
+        mono[j]=(int16_t)sample;
+    }
+}
 static void audio_worker(void *unused){
     int16_t mono[160],pcm[320];
     int volume=-1,last_page=-1,ms=0,tail=-1,last_pulse=0,click_left=0;
@@ -117,7 +135,7 @@ static void audio_worker(void *unused){
     for(;;){
         portENTER_CRITICAL(&lock);
         requests_t r=req;
-        req.click=false;
+        req.click=req.tick=false;
         portEXIT_CRITICAL(&lock);
         bool alarm=!r.system && r.alarm.id;
         voice_id_t id=r.system?r.system:alarm?r.alarm.id:r.map?r.map:r.fix;
@@ -133,7 +151,8 @@ static void audio_worker(void *unused){
         }
         if(r.click) click_left=40;
         if(id || !r.enabled || !r.volume) click_left=0;
-        if(!id && !click_left && !playing){
+        bool tick=r.tick && r.enabled && r.volume && !id && !click_left;
+        if(!id && !click_left && !playing && !tick){
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
@@ -145,7 +164,7 @@ static void audio_worker(void *unused){
         bool plug=id==VOICE_POWER || id==VOICE_CHARGE;
         int lead=plug?260:alarm?180:0;
         bool done=false;
-        playing=id || click_left;
+        playing=id || click_left || tick;
         if(id){
             if(ms==lead || (alarm && ms>lead && (ms-lead)%8000==0)){
                 reader=clip(id,r.english);
@@ -179,6 +198,8 @@ static void audio_worker(void *unused){
         } else if(click_left){
             pulse(mono,1800,40-click_left,40,3500);
             click_left-=10;
+        } else if(tick){
+            menu_tick(mono);
         }
         for(int j=0;j<160;j++) pcm[2*j]=pcm[2*j+1]=mono[j];
         if(esp_codec_dev_write(speaker,pcm,sizeof pcm)!=0){

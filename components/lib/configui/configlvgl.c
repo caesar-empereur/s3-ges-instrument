@@ -745,6 +745,9 @@ static void set_menu_selection(int index, bool force)
     // to their endpoint sizes or restart the label animations here.
     update_menu_colors(previous);
     update_menu_colors(index);
+    // Pointer scrolling includes momentum. Keys and tap-to-centre already
+    // have their own click, and restoring a menu must stay silent.
+    if(!menu_snap_animating && lv_obj_is_scrolling(menu_list)) audio_menu_tick();
 }
 
 // Size and label position follow distance to the centre. A change of
