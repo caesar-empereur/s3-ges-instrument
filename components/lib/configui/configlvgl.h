@@ -9,6 +9,7 @@ extern "C" {
 
 void configlvgl_ui_init(void);
 bool configlvgl_list_visible(void);
+void configlvgl_limit_scroll_damage(lv_area_t *area);
 const char *configlvgl_page_title(void);
 void configlvgl_show_main(void);
 void configlvgl_show_main_immediate(void);

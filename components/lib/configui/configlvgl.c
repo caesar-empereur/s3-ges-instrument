@@ -1,4 +1,5 @@
 #include "configlvgl.h"
+#include <math.h>
 #include "menu-symbols.h"
 #include "config-lvgl-ui.h"
 #include "core/lv_obj_scroll_private.h"
@@ -34,6 +35,9 @@
 #include "../wireless/elm-diag.h"
 #define CONFIG_MENU_COUNT 27
 #define CONFIG_CATEGORY_COUNT 6
+// Reuse one set of rows across categories, including the top level.
+#define MENU_ROW_COUNT 8
+_Static_assert(CONFIG_CATEGORY_COUNT <= MENU_ROW_COUNT, "Menu row capacity");
 /* Center the selected row, with one well-spaced neighbour above and below. */
 #define CONFIG_MENU_GAP (CONFIG_SCREEN_H / 3)
 #define CONFIG_MENU_CENTER_Y (CONFIG_SCREEN_H / 2)
@@ -134,9 +138,9 @@ static lv_timer_t * attitude_zero_timer;
 
 static lv_obj_t * menu_list;
 static lv_obj_t * menu_spacer;
-static lv_obj_t * menu_buttons[CONFIG_MENU_COUNT];
-static lv_obj_t * menu_text_labels[CONFIG_MENU_COUNT];
-static bool menu_short_title[CONFIG_MENU_COUNT];
+static lv_obj_t * menu_buttons[MENU_ROW_COUNT];
+static lv_obj_t * menu_text_labels[MENU_ROW_COUNT];
+static bool menu_short_title[MENU_ROW_COUNT];
 static lv_obj_t * pressure_input;
 static lv_obj_t * sound_volume_slider;
 static lv_obj_t * unit_speed_list;
@@ -268,7 +272,7 @@ typedef struct {
     config_menu_item_t menu;
     uint8_t count;
     /* Values are leaf IDs: CONFIG_ACTIVE_UNIT + item index. */
-    config_active_screen_t items[8];
+    config_active_screen_t items[MENU_ROW_COUNT];
 } config_category_t;
 
 static const config_category_t categories[CONFIG_CATEGORY_COUNT] = {
@@ -509,6 +513,150 @@ static void draw_menu_icon(lv_event_t *event)
         label.align = LV_TEXT_ALIGN_CENTER;
         area = (lv_area_t){cx-32, cy-label.font->line_height/2, cx+31, card.y2};
         lv_draw_label(layer, &label, &area);
+    }
+}
+
+// Paint the background, face and outline together. In the RGB565 software
+// renderer this avoids several passes over the same external RAM.
+static void menu_span(uint16_t *dst, int n, uint16_t color)
+{
+    if(n <= 0) return;
+    if((uintptr_t)dst & 2) { *dst++ = color; n--; }
+    typedef uint32_t __attribute__((may_alias)) pixel_pair_t;
+    pixel_pair_t *words = (pixel_pair_t *)dst;
+    uint32_t pair = color * 0x10001u;
+    while(n >= 8) {
+        words[0] = words[1] = words[2] = words[3] = pair;
+        words += 4;
+        n -= 8;
+    }
+    dst = (uint16_t *)words;
+    while(n-- > 0) *dst++ = color;
+}
+
+// Subpixel inset at the centre of this scanline, in 1/256 pixels.
+static int corner_inset(int radius, int y)
+{
+    if(y >= radius) return 0;
+    float d = radius - y - 0.5f;
+    return (int)((radius - sqrtf(radius * radius - d * d)) * 256);
+}
+
+static bool menu_painted;
+static void menu_card_draw(lv_event_t *event)
+{
+    if(menu_painted) {
+        lv_event_stop_processing(event);
+        draw_menu_icon(event);
+    }
+}
+
+static void menu_background_draw(lv_event_t *event)
+{
+    lv_layer_t *layer = lv_event_get_layer(event);
+    menu_painted = false;
+    const lv_area_t clip = layer->_clip_area;
+    // Only intercept an opaque, untransformed list at the start of a
+    // software draw. Leave snapshots with other formats to LVGL.
+    if(!layer->draw_buf || layer->color_format != LV_COLOR_FORMAT_RGB565 ||
+       layer->parent) return;
+    if(layer->draw_task_head) {
+        lv_draw_dispatch_layer(lv_display_get_default(), layer);
+        if(layer->draw_task_head) return;
+    }
+    lv_event_stop_processing(event);
+    menu_painted = true;
+    const menu_palette_t *p = &palettes[theme_index()];
+    uint16_t bg = lv_color_to_u16(lv_color_hex(menu_background()));
+    int width = lv_area_get_width(&clip);
+    int next = 0;
+    lv_area_t card = {0,0,0,clip.y1-1};
+    int radius = 0, edge = 0;
+    uint16_t face = bg, line = bg;
+    for(int y = clip.y1; y <= clip.y2; y++) {
+        while(y > card.y2 && next < visible_menu_count()) {
+            lv_obj_t *btn = menu_buttons[next];
+            bool active = next++ == selected_menu;
+            lv_obj_get_coords(btn, &card);
+            radius = lv_obj_get_style_radius(btn, 0);
+            edge = active && p->name != I18N_THEME_CLEAR ? 2 : 1;
+            face = lv_color_to_u16(lv_color_hex(active ? p->selected : p->idle));
+            line = lv_color_to_u16(lv_color_hex(active ? p->accent : p->selected));
+        }
+        uint16_t *dst = lv_draw_buf_goto_xy(layer->draw_buf, clip.x1 - layer->buf_area.x1,
+                                           y - layer->buf_area.y1);
+        if(y < card.y1 || y > card.y2 || card.x2 < clip.x1 || card.x1 > clip.x2) {
+            menu_span(dst, width, bg);
+            continue;
+        }
+        uint16_t scratch[CONFIG_SCREEN_W];
+        bool cut = card.x1 < clip.x1 || card.x2 > clip.x2;
+        uint16_t *row = cut ? scratch : dst;
+        int x0 = cut ? LV_MIN(card.x1, clip.x1) : clip.x1;
+        int span = cut ? LV_MAX(card.x2, clip.x2) - x0 + 1 : width;
+        int dy = LV_MIN(y - card.y1, card.y2 - y);
+        int outer = corner_inset(radius, dy);
+        int inner = dy < edge ? outer : 256 * edge + corner_inset(radius-edge, dy-edge);
+        int l = card.x1 - x0, r = card.x2 - x0;
+        int a = outer >> 8, b = inner >> 8;
+        menu_span(row, l+a, bg);
+        menu_span(row+r-a+1, span-r+a-1, bg);
+        if(dy < edge) menu_span(row+l+a, r-l+1-2*a, line);
+        else {
+            menu_span(row+l+a, b-a, line);
+            menu_span(row+r-b+1, b-a, line);
+            menu_span(row+l+b, r-l+1-2*b, face);
+            if(inner & 255) row[l+b] = row[r-b] = lv_color_16_16_mix(line, face, inner & 255);
+        }
+        if(outer & 255) row[l+a] = row[r-a] = lv_color_16_16_mix(bg, line, outer & 255);
+        if(cut) memcpy(dst, row + clip.x1 - x0, width * sizeof(*dst));
+    }
+}
+
+static void menu_card_cover(lv_event_t *e)
+{
+    lv_event_set_cover_res(e, LV_COVER_RES_NOT_COVER);
+}
+
+// Cache only short, static titles against their two possible face colors.
+// Marquees and partially clipped text keep the standard LVGL path.
+typedef struct {
+    uint16_t *pixels;
+    int width, height, theme;
+} title_bitmap_t;
+static title_bitmap_t title_bitmaps[MENU_ROW_COUNT][2];
+
+static void menu_title_draw(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if(!menu_painted || !menu_short_title[i]) return;
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(menu_text_labels[i], &a);
+    const lv_area_t *clip = &layer->_clip_area;
+    if(a.x1 < clip->x1 || a.x2 > clip->x2 || a.y1 < clip->y1 || a.y2 > clip->y2) return;
+    int w = lv_area_get_width(&a), h = lv_area_get_height(&a);
+    if(w <= 0 || h <= 0 || w > CONFIG_MENU_INACTIVE_W || h > CONFIG_MENU_INACTIVE_H) return;
+    title_bitmap_t *b = &title_bitmaps[i][i == selected_menu];
+    int theme = theme_index();
+    bool hit = b->width == w && b->height == h && b->theme == theme;
+    bool before = lv_event_get_code(e) == LV_EVENT_DRAW_MAIN;
+    if(before != hit) return;
+    if(layer->draw_task_head) {
+        lv_draw_dispatch_layer(lv_display_get_default(), layer);
+        if(layer->draw_task_head) return;
+    }
+    if(before) lv_event_stop_processing(e);
+    else {
+        uint16_t *pixels = heap_caps_realloc(b->pixels, w*h*2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if(!pixels) return;
+        *b = (title_bitmap_t){pixels, w, h, theme};
+    }
+    for(int y = 0; y < h; y++) {
+        void *row = lv_draw_buf_goto_xy(layer->draw_buf, a.x1-layer->buf_area.x1,
+                                        a.y1+y-layer->buf_area.y1);
+        if(before) memcpy(row, b->pixels + w*y, w*2);
+        else memcpy(b->pixels + w*y, row, w*2);
     }
 }
 
@@ -836,6 +984,45 @@ void configlvgl_radio_content_ready(lv_obj_t *screen)
     enable_child_gesture_bubble(screen);
 }
 
+// LVGL moves all children before LV_EVENT_SCROLL, then invalidates the
+// entire viewport. Keep the last painted positions, even across several
+// touch samples in one frame. Layout invalidates resized cards separately.
+static int painted_scroll_y;
+static bool scroll_damage_pending;
+
+static void remember_scroll_y(lv_event_t *e)
+{
+    painted_scroll_y = lv_obj_get_scroll_y(lv_event_get_target(e));
+    scroll_damage_pending = false;
+}
+
+void configlvgl_limit_scroll_damage(lv_area_t *area)
+{
+    if(!scroll_damage_pending || !configlvgl_list_visible()) return;
+    lv_area_t view;
+    lv_obj_get_coords(menu_list, &view);
+    if(area->x1 != view.x1 || area->x2 != view.x2 ||
+       area->y1 != view.y1 || area->y2 != view.y2) return;
+    scroll_damage_pending = false;
+    int dy = lv_obj_get_scroll_y(menu_list) - painted_scroll_y;
+    if(!dy || LV_ABS(dy) >= CONFIG_MENU_GAP - CONFIG_MENU_ACTIVE_H) return;
+
+    bool first = true;
+    for(int i = 0; i < visible_menu_count(); ++i) {
+        lv_area_t band;
+        lv_obj_get_coords(menu_buttons[i], &band);
+        band.y1 = LV_MAX(view.y1, band.y1 + LV_MIN(0, dy));
+        band.y2 = LV_MIN(view.y2, band.y2 + LV_MAX(0, dy));
+        if(band.y1 > band.y2) continue;
+        if(first) {
+            *area = band;
+            first = false;
+        } else {
+            lv_obj_invalidate_area(menu_list, &band);
+        }
+    }
+}
+
 static void main_scroll_event(lv_event_t * e)
 {
     if(lv_event_get_target(e) != menu_list) return;
@@ -851,6 +1038,7 @@ static void main_scroll_event(lv_event_t * e)
     if(code == LV_EVENT_SCROLL) {
         // Preserve the full drag distance, including coalesced touch samples.
         update_menu_selection();
+        scroll_damage_pending = true;
         return;
     }
 
@@ -2608,10 +2796,12 @@ static void show_menu_level(int category)
     if(current_category < 0) selected_category = selected_menu;
     else category_selection[current_category] = selected_menu;
     current_category = category;
+    for(int i = 0; i < MENU_ROW_COUNT; ++i)
+        title_bitmaps[i][0].width = title_bitmaps[i][1].width = 0;
     selected_menu = category < 0 ? selected_category : category_selection[category];
     int restore_selection = selected_menu;
 
-    for(int i = 0; i < CONFIG_MENU_COUNT; i++) {
+    for(int i = 0; i < MENU_ROW_COUNT; i++) {
         if(i >= visible_menu_count()) {
             lv_obj_add_flag(menu_buttons[i], LV_OBJ_FLAG_HIDDEN);
             continue;
@@ -2644,6 +2834,7 @@ static void main_screen_init(void)
 
     menu_list = lv_obj_create(page);
     lv_obj_remove_style_all(menu_list);
+    lv_obj_add_event_cb(page, menu_background_draw, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);
     lv_obj_set_size(menu_list, CONFIG_MENU_VIEW_W, CONFIG_MENU_VIEW_H);
     lv_obj_align(menu_list, LV_ALIGN_TOP_MID, 0, CONFIG_MENU_VIEW_Y);
     lv_obj_set_ext_click_area(menu_list, (CONFIG_SCREEN_W - CONFIG_MENU_VIEW_W) / 2);
@@ -2652,8 +2843,9 @@ static void main_screen_init(void)
     lv_obj_remove_flag(menu_list, LV_OBJ_FLAG_SCROLL_ELASTIC);
     lv_obj_set_scrollbar_mode(menu_list, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_event_cb(menu_list, main_scroll_event, LV_EVENT_ALL, NULL);
+    lv_obj_add_event_cb(menu_list, remember_scroll_y, LV_EVENT_DRAW_MAIN, NULL);
 
-    for(int i = 0; i < CONFIG_MENU_COUNT; i++) {
+    for(int i = 0; i < MENU_ROW_COUNT; i++) {
         lv_obj_t * btn = lv_button_create(menu_list);
         menu_buttons[i] = btn;
         lv_obj_remove_style_all(btn);
@@ -2661,9 +2853,13 @@ static void main_screen_init(void)
         lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(btn, main_menu_click_event, LV_EVENT_ALL, (void *)(intptr_t)i);
 
+        lv_obj_add_event_cb(btn, menu_card_cover, LV_EVENT_COVER_CHECK, NULL);
+        lv_obj_add_event_cb(btn, menu_card_draw, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, (void *)(intptr_t)i);
         lv_obj_add_event_cb(btn, draw_menu_icon, LV_EVENT_DRAW_MAIN, (void *)(intptr_t)i);
         lv_obj_t * label = lv_label_create(btn);
         menu_text_labels[i] = label;
+        lv_obj_add_event_cb(label, menu_title_draw, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(label, menu_title_draw, LV_EVENT_DRAW_MAIN_END, (void *)(intptr_t)i);
     }
 
     lv_obj_t * spacer = lv_obj_create(menu_list);
@@ -2671,7 +2867,7 @@ static void main_screen_init(void)
     lv_obj_remove_style_all(spacer);
     lv_obj_set_size(spacer, 1, 1);
     lv_obj_set_pos(spacer, 0,
-                   CONFIG_MENU_CENTER_Y + (CONFIG_MENU_COUNT - 1) * CONFIG_MENU_GAP
+                   CONFIG_MENU_CENTER_Y + (MENU_ROW_COUNT - 1) * CONFIG_MENU_GAP
                    + CONFIG_MENU_CENTER_Y - 1);
 
     /* Keep the invisible return strip above the upper row's touch area. */

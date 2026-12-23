@@ -196,6 +196,7 @@ static struct {
 // In menus, retain the actual pixels sent to the panel. The other PSRAM
 // frame is available as two partial LVGL buffers until the next transition.
 static uint16_t *menu_cache;
+static bool list_snapshot_stale;
 static uint16_t *other_frame(const uint16_t *current){
     return current==async_buffers ? async_buffers+480*480 : async_buffers;
 }
@@ -384,6 +385,7 @@ bool lvgl_present_external_frame(const uint16_t* frame,uint32_t w,uint32_t h,uin
 // CO5300 requires even origins and even transfer dimensions.
 static void align_area(lv_event_t *event){
     auto *a=static_cast<lv_area_t*>(lv_event_get_param(event));
+    if(async_mode && ges_show_type==0) configlvgl_limit_scroll_damage(a);
     a->x1 &= ~1; a->y1 &= ~1;
     a->x2 |= 1; a->y2 |= 1;
 }
@@ -424,6 +426,12 @@ static void my_disp_flush(lv_display_t *disp,const lv_area_t *a,uint8_t *pixels)
     if(async_mode){
         // LVGL alternates buffers. Wait only when it has finished drawing
         // the next one, never at the end of the current list frame.
+        // A scrolling list changes on every frame. Recreate its outgoing
+        // snapshot once at navigation instead of copying each DMA strip.
+        if(cache && configlvgl_list_visible()){
+            list_snapshot_stale=true;
+            cache=nullptr;
+        }
         queue_panel({a->x1,a->y1,a->x2+1,a->y2+1,reinterpret_cast<uint16_t*>(pixels),
                      lv_display_flush_is_last(disp),0,cache});
         return;
@@ -464,8 +472,13 @@ void page_slide_begin(PageSlide direction){
     menu_cache=nullptr;
     if(slide.horizontal){
         slide.source=configlvgl_page_title();
-        // Scan the old frame on CPU0 while LVGL prepares the destination on CPU1.
-        queue_panel({0,0,0,0,slide.from,false,0,nullptr,&slide.old_page});
+        if(list_snapshot_stale && configlvgl_list_visible()){
+            lv_display_set_buffers(lv_display,slide.from,nullptr,async_bytes,LV_DISPLAY_RENDER_MODE_FULL);
+            lvgl_clear_and_refresh_screen();
+            slide.old_page.prepare(slide.from);
+        }else{
+            queue_panel({0,0,0,0,slide.from,false,0,nullptr,&slide.old_page});
+        }
     }else if(direction==PageSlide::MenuUp){
         if(direct) memcpy(slide.from,last_direct_frame,480*960);
         else {
@@ -473,6 +486,7 @@ void page_slide_begin(PageSlide direction){
             lvgl_clear_and_refresh_screen();
         }
     }
+    list_snapshot_stale=false;
     slide.captured=false;
     lv_display_set_buffers(lv_display,slide.to,nullptr,async_bytes,LV_DISPLAY_RENDER_MODE_FULL);
 }
@@ -1241,9 +1255,6 @@ void lvgl_display_init(){
     screen_turns=config_save_get(CONFIG_SAVE_ROTATION);
     ESP_ERROR_CHECK(set_panel_orientation(screen_turns));
     ESP_LOGI("panel","rotation=%d degrees",display_idf_get_rotation());
-    int brightness = config_save_get(CONFIG_SAVE_BRIGHTNESS);
-    ESP_ERROR_CHECK(bsp_display_brightness_set(brightness));
-    ESP_LOGI("panel","brightness=%d%%",brightness);
     sent=xSemaphoreCreateBinary();
     assert(sent);
     esp_lcd_panel_io_callbacks_t cb={};
@@ -1256,6 +1267,21 @@ void lvgl_display_init(){
     auto *buffer=heap_caps_malloc(menu_bytes,caps);
     auto *second=heap_caps_malloc(menu_bytes,caps);
     assert(buffer);
+    // The BSP leaves the panel off. Reuse the first draw buffer before LVGL
+    // owns it, and wait for every strip (including the last) to reach GRAM.
+    static_assert(bytes <= menu_bytes && 480 % rows == 0);
+    memset(buffer, 0, bytes);
+    for(int y=0; y<480; y+=rows){
+        ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(panel,0,y,480,y+rows,buffer));
+        if(xSemaphoreTake(sent,pdMS_TO_TICKS(1000))!=pdTRUE)
+            ESP_ERROR_CHECK(ESP_ERR_TIMEOUT);
+    }
+    ESP_LOGI("panel","480x480 black frame complete, enabling display");
+    ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel,true));
+    vTaskDelay(pdMS_TO_TICKS(600)); // Original CO5300 display-on settling time.
+    const int brightness=config_save_get(CONFIG_SAVE_BRIGHTNESS);
+    ESP_ERROR_CHECK(bsp_display_brightness_set(brightness));
+    ESP_LOGI("panel","brightness=%d%%",brightness);
     lv_display_set_flush_wait_cb(lv_display,wait_panel);
     lv_display_add_event_cb(lv_display,align_area,LV_EVENT_INVALIDATE_AREA,nullptr);
     lv_display_set_buffers(lv_display,buffer,second,menu_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL);

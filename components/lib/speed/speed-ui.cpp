@@ -92,18 +92,37 @@ bool speed_theme_touch(int page,int x,int y,int dx,int dy){
     return speed_theme_action(page,themes.touch(page,x,y,dx,dy));
 }
 lv_obj_t *speed_ui_get_canvas(){
-    if(screen) return canvas;
-    settings(false);
-    screen=lv_obj_create(nullptr);
-    lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(screen,lv_color_black(),0);
-    pixels=(uint16_t*)heap_caps_malloc(480*480*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(canvas) return canvas;
+    static lv_obj_t *error_label;
+    static int64_t retry_at;
+    if(!screen){
+        settings(false);
+        screen=lv_obj_create(nullptr);
+        lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_color(screen,lv_color_black(),0);
+    }
+    const int64_t now=esp_timer_get_time();
+    if(now<retry_at) return nullptr;
+    constexpr size_t bytes=480*480*sizeof(*pixels);
+    constexpr auto caps=MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT;
+    pixels=static_cast<uint16_t*>(heap_caps_malloc(bytes,caps));
     if(!pixels){
-        auto label=lv_label_create(screen);
-        lv_label_set_text(label,"Dashboard memory unavailable");
-        lv_obj_center(label);
+        retry_at=now+1000000;
+        if(!error_label){
+            ESP_LOGE("dashboard","canvas needs %u bytes, free=%u largest=%u",
+                     (unsigned)bytes,(unsigned)heap_caps_get_free_size(caps),
+                     (unsigned)heap_caps_get_largest_free_block(caps));
+            error_label=lv_label_create(screen);
+            lv_label_set_text(error_label,"Dashboard memory unavailable\nRetrying...");
+            lv_obj_center(error_label);
+        }
         return nullptr;
     }
+    if(error_label){
+        lv_obj_delete(error_label);
+        error_label=nullptr;
+    }
+    ESP_LOGI("dashboard","reserved %u bytes in PSRAM",(unsigned)bytes);
     canvas=lv_canvas_create(screen);
     lv_canvas_set_buffer(canvas,pixels,480,480,LV_COLOR_FORMAT_RGB565);
     lv_obj_remove_flag(canvas,LV_OBJ_FLAG_SCROLLABLE);
