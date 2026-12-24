@@ -2,6 +2,14 @@
 
 在 ESP-IDF 5.5.3 环境中执行 `idf.py build`。目标 esp32s3，16 MB Flash，八线 PSRAM，Arduino 作为 IDF 组件，LVGL 9.4。首次烧录请在项目目录使用 `idf.py -p COM端口号 flash`，以写入匹配的引导程序、分区表和应用。请先确认串口对应目标板。不要直接把应用 bin 写到地址 0。
 
+## 仪表资源和分区升级
+
+APP0 和 APP1 各 5.75 MiB，SPIFFS 从 `0xBA0000` 开始，占 4.3125 MiB。首次从旧布局迁移请先备份整片 Flash，再用完整的 `idf.py -p COM端口号 flash` 写入分区表、应用和资源。旧备用应用和 SPIFFS 数据会被覆盖，NVS 位置不变。旧版大固件不能直接写入新分区。
+
+构建自动把 `speed/dash.bin` 的七张背景无损压缩，与其余仪表数据及 `audio/voices.bin` 打入 `build/spiffs.bin`。运行 `python tests/spiffs_resources.py` 可以逐字节核对资源。启动时校验长度和 CRC32，读入 PSRAM 后卸载文件系统。资源损坏时不会自动格式化。
+
+资源未变时可以只升级应用。更新资源时请同时部署同一次构建的固件和 SPIFFS 镜像，普通应用 OTA 不会更新资源。若只需修复匹配的资源镜像，可用 `idf.py -p COM端口号 spiffs-flash` 后重启。单份资源不会随 APP 回滚，请保留匹配的镜像。
+
 ## 竖放标定
 
 1. 首次开机让屏幕面向自己，按界面文字的方向竖直摆正，静止至少 3 秒。屏幕平放时不会保存初始安装方向。

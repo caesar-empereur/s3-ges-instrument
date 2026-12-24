@@ -72,11 +72,14 @@ constexpr unsigned zones[]={CYAN,0xffe600,RED};
 constexpr size_t bytes=480*480*2;
 constexpr size_t masks=11*96*160+13*30*48;
 constexpr size_t captionBytes=152*64*2;
-inline const uint8_t *captions(const uint8_t *assets){
-    const uint8_t *table=assets+bytes*7+masks;
+inline const uint8_t *atlas_captions(const uint8_t *assets){
+    const uint8_t *table=assets+masks;
     uint32_t length;
     memcpy(&length,table+1080*4,sizeof length);
     return table+1081*4+((length+3)&~3u);
+}
+inline const uint8_t *captions(const uint8_t *assets){
+    return atlas_captions(assets+bytes*7);
 }
 // Transform the existing background instead of storing extra full-screen images.
 // The same transform restores the pixels behind changed digits and road markings.
@@ -120,12 +123,11 @@ inline void background(uint16_t *out,const uint16_t *base,const Frame &f,int x,i
         }
     }
 }
-inline void render(uint16_t *out,const uint8_t *assets,const Frame &f,
+inline void render_layers(uint16_t *out,const uint16_t *base,const uint8_t *assets,const Frame &f,
                    const Frame *prev=nullptr, Damage dirty=nullptr){
-    const auto *base=reinterpret_cast<const uint16_t*>(assets+bytes*f.index);
     if(prev && (prev->index!=f.index || prev->theme!=f.theme)) prev=nullptr;
     if(!prev){
-        background(out,base,f,0,0,480,480);
+        if(out!=base) background(out,base,f,0,0,480,480);
         if(dirty) dirty(0,0,479,479);
     }
     auto restore=[&](int x,int y,int w,int h){
@@ -139,7 +141,7 @@ inline void render(uint16_t *out,const uint8_t *assets,const Frame &f,
         if(sameColor && !strcmp(s,prev->field[field])) return;
         const bool big=height>48;
         const int w=big?96:30,h=big?160:48;
-        const auto atlas=assets+bytes*7+(big?0:11*96*160);
+        const auto atlas=assets+(big?0:11*96*160);
         int count=strlen(s);
         if(!count) return;
         int priorCount=prev?strlen(prev->field[field]):0;
@@ -190,7 +192,7 @@ inline void render(uint16_t *out,const uint8_t *assets,const Frame &f,
         if(old==f.needle) return;
         // The atlas stores each pixel's address once in clockwise order.
         // Only revisit the swept area and the previous/current red markers.
-        const uint8_t *table=assets+bytes*7+masks,*points=table+1081*4;
+        const uint8_t *table=assets+masks,*points=table+1081*4;
         auto offset=[&](int step){
             uint32_t value;
             memcpy(&value,table+4*step,sizeof value);
@@ -295,5 +297,11 @@ inline void render(uint16_t *out,const uint8_t *assets,const Frame &f,
             number(80+160*(i%3),102+160*(i/3),40,140,i,
                    f.alarm&(1u<<i)?RED:WHITE);
     }
+}
+// Host previews and regression tests use the original packed file.
+inline void render(uint16_t *out,const uint8_t *assets,const Frame &f,
+                   const Frame *prev=nullptr, Damage dirty=nullptr){
+    render_layers(out,reinterpret_cast<const uint16_t*>(assets+bytes*f.index),
+                  assets+bytes*7,f,prev,dirty);
 }
 }

@@ -45,6 +45,7 @@ idf_component_register(
 
     "BATTERY/battery.c"
     "audio/beeper.c"
+    "resources.c"
     "gyro/flight-recorder.cpp"
 
     "wireless/wifi-station.cpp"
@@ -53,7 +54,7 @@ idf_component_register(
 
     "gyro/qmi.cpp"
     INCLUDE_DIRS "."
-    EMBED_FILES "speed/dash.bin" "audio/voices.bin"
+    PRIV_REQUIRES spiffs esp_rom
     REQUIRES waveshare__esp32_s3_touch_amoled_2_16 esp_lcd_touch 
 	arduino-esp32 
 	lvgl
@@ -77,3 +78,14 @@ idf_component_register(
 	bt
 )
 
+
+set(pack_dir "${CMAKE_CURRENT_BINARY_DIR}/instrument")
+set(pack_header "${pack_dir}/resource_sizes.h")
+add_custom_command(OUTPUT "${pack_header}" "${pack_dir}/fs/dash.rle" "${pack_dir}/fs/voices.bin"
+    COMMAND "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/pack_resources.py" "${pack_dir}"
+    DEPENDS pack_resources.py speed/dash.bin audio/voices.bin
+    VERBATIM)
+add_custom_target(instrument_assets DEPENDS "${pack_header}" "${pack_dir}/fs/dash.rle" "${pack_dir}/fs/voices.bin")
+add_dependencies(${COMPONENT_LIB} instrument_assets)
+target_include_directories(${COMPONENT_LIB} PRIVATE "${pack_dir}")
+spiffs_create_partition_image(spiffs "${pack_dir}/fs" FLASH_IN_PROJECT DEPENDS instrument_assets)

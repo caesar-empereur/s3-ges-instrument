@@ -1,3 +1,4 @@
+#include "ui-memory.h"
 #include "sd-browser-ui.h"
 #include "config-lvgl-ui.h"
 #include "../map/sd-browser.h"
@@ -21,7 +22,7 @@ static lv_obj_t * controls[SD_CONTROL_COUNT + SD_BROWSER_PAGE_SIZE];
 static lv_obj_t * names[SD_BROWSER_PAGE_SIZE], * sizes[SD_BROWSER_PAGE_SIZE];
 static lv_obj_t * modal;
 static lv_timer_t * poll_timer;
-static sd_browser_result_t shown;
+static UI_BSS sd_browser_result_t shown;
 static char current_path[SD_BROWSER_PATH_MAX];
 static uint32_t current_page, pending_id;
 static bool loading;
@@ -101,7 +102,7 @@ static void request_page(void)
 static void poll(lv_timer_t * timer)
 {
     (void)timer;
-    static sd_browser_result_t incoming;
+    static UI_BSS sd_browser_result_t incoming;
     if(!sd_browser_take_result(&incoming) || incoming.request_id != pending_id) return;
     shown = incoming;
     loading = false;

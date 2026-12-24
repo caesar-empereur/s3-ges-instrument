@@ -1,4 +1,4 @@
-// Run with Node and @napi-rs/canvas installed. The firmware embeds dash.bin.
+// Run with Node and @napi-rs/canvas installed. The SPIFFS packer consumes dash.bin.
 const {createCanvas,Path2D,GlobalFonts}=require('@napi-rs/canvas'),fs=require('fs')
 GlobalFonts.registerFromPath('C:/Windows/Fonts/msyhbd.ttc','CN')
 GlobalFonts.registerFromPath('C:/Windows/Fonts/arialbd.ttf','Bold')

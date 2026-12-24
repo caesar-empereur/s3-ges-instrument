@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include "resources.h"
 #include <esp_heap_caps.h>
 #include "wireless/wifi-station.h"
 #include "wireless/bluetooth.h"
@@ -98,6 +99,7 @@ void setup() {
     heap_caps_malloc_extmem_enable(0);
     config_save_init();
     lvgl_display_init();
+    resources_init();
     // Reserve both large contiguous canvases before menus and map tiles
     // fragment PSRAM. Neither getter switches the active screen.
     speed_ui_get_canvas();

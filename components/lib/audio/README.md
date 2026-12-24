@@ -16,6 +16,6 @@
 
 ## 重建语音
 
-Windows 上用 Python 3.11 运行 `python components/lib/audio/generate.py`，需要安装 Microsoft Huihui Desktop 和 Microsoft Zira Desktop。调整短语后同时更新 `voice-ids.h` 与 `voices.bin`。普通构建直接嵌入生成好的音频，无需合成环境。商业发行前应确认语音素材的商用分发许可。
+Windows 上用 Python 3.11 运行 `python components/lib/audio/generate.py`，需要安装 Microsoft Huihui Desktop 和 Microsoft Zira Desktop。调整短语后同时更新 `voice-ids.h` 与 `voices.bin`。普通构建把生成好的音频打包进 SPIFFS，无需合成环境。商业发行前应确认语音素材的商用分发许可。
 
 每条录音为 12 kHz 单声道 IMA ADPCM，按中文、英文交错排列。每条以两字节小端长度开头，预测值和步长索引从零开始。播放时线性插值为 16 kHz 双声道。测试从工程根目录编译运行 `tests/voice.cpp`。

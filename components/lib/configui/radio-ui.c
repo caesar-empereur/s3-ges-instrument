@@ -1,3 +1,4 @@
+#include "ui-memory.h"
 #include "radio-ui.h"
 #include "configlvgl.h"
 #include "wireless/radio.h"
@@ -9,7 +10,7 @@
 static bool ble, editing, dirty;
 static lv_obj_t *root, *entry, *hint, *eye;
 static lv_timer_t *poll;
-static radio_state_t view, latest;
+static UI_BSS radio_state_t view, latest;
 static radio_device_t chosen;
 static uint32_t submitted;
 static bool pending;

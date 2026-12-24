@@ -8,7 +8,18 @@
 #include "nvs.h"
 #include <ctime>
 
+#ifdef ESP_PLATFORM
+#include "../resources.h"
+#else
+// Desktop capture tool uses the original binary.
 extern const uint8_t dash_bin_start[] asm("_binary_dash_bin_start");
+static const uint8_t *resource_atlas(){return dash_bin_start+7*dashboard::bytes;}
+static bool resource_background(unsigned index,uint16_t *out){
+    if(index>=7 || !out) return false;
+    memcpy(out,dash_bin_start+dashboard::bytes*index,dashboard::bytes);
+    return true;
+}
+#endif
 namespace {
 lv_obj_t *screen,*canvas;
 lv_obj_t *popup,*caption;
@@ -66,11 +77,12 @@ void show_picker(){
     image.header.cf=LV_COLOR_FORMAT_RGB565;
     image.header.w=152;image.header.h=64;image.header.stride=304;
     image.data_size=dashboard::captionBytes;
-    image.data=dashboard::captions(dash_bin_start)+dashboard::captionBytes*id;
+    image.data=dashboard::atlas_captions(resource_atlas())+dashboard::captionBytes*id;
     lv_image_set_src(caption,&image);
     lv_obj_remove_flag(popup,LV_OBJ_FLAG_HIDDEN);
 }
-uint16_t *pixels,*lower_pixels;
+uint16_t *pixels,*lower_pixels,*base;
+int cached_index=-1;
 lv_obj_t *lower,*scroll_mark;
 int offset,target;
 void layout_obd(int pos){
@@ -90,7 +102,10 @@ void open_obd(){
     offset=target=0;
     if(lower){layout_obd(0); return;}
     lower_pixels=(uint16_t*)heap_caps_malloc(480*480*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(!lower_pixels) return; // low memory: switch blocks on the shared canvas
+    if(!lower_pixels){
+        ESP_LOGW("dashboard","OBD using shared canvas");
+        return;
+    }
     lower=lv_canvas_create(screen);
     lv_canvas_set_buffer(lower,lower_pixels,480,480,LV_COLOR_FORMAT_RGB565);
     lv_obj_remove_flag(lower,lv_obj_flag_t(LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE));
@@ -148,7 +163,16 @@ lv_obj_t *speed_ui_get_canvas(){
     if(now<retry_at) return nullptr;
     constexpr size_t bytes=480*480*sizeof(*pixels);
     constexpr auto caps=MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT;
-    pixels=static_cast<uint16_t*>(heap_caps_malloc(bytes,caps));
+    if(!resource_atlas()){
+        if(!error_label){
+            error_label=lv_label_create(screen);
+            lv_label_set_text(error_label,"Dashboard assets unavailable");
+            lv_obj_center(error_label);
+        }
+        return nullptr;
+    }
+    if(!base) base=static_cast<uint16_t*>(heap_caps_malloc(bytes,caps));
+    if(base) pixels=static_cast<uint16_t*>(heap_caps_malloc(bytes,caps));
     if(!pixels){
         retry_at=now+1000000;
         if(!error_label){
@@ -200,6 +224,10 @@ void speed_ui_draw_at(int page,float speed,int32_t x,int32_t y){
     }
     const int index=page==6 ? config_save_get(CONFIG_SAVE_SPEED_RANGE) :
                     page==11 && !lower && target ? 6 : page-6;
+    if(cached_index!=index){
+        if(!resource_background(index,base)) return;
+        cached_index=index;
+    }
     const auto sample=obd::snapshot();
     auto frame=dashboard::compose(index,speed,sample,now,time(nullptr),
         config_save_get(CONFIG_SAVE_SPEED_LIMIT),100*config_save_get(CONFIG_SAVE_RPM_HUNDREDS));
@@ -231,7 +259,9 @@ void speed_ui_draw_at(int page,float speed,int32_t x,int32_t y){
         auto details=dashboard::compose(6,speed,sample,now,time(nullptr),
             config_save_get(CONFIG_SAVE_SPEED_LIMIT),100*config_save_get(CONFIG_SAVE_RPM_HUNDREDS));
         if(entering || !(details==old_lower)){
-            dashboard::render(lower_pixels,dash_bin_start,details,entering?nullptr:&old_lower,invalidate_obd);
+            // Decode straight into the detail canvas. No second 450 KiB backing image.
+            if(!resource_background(6,lower_pixels)) return;
+            dashboard::render_layers(lower_pixels,lower_pixels,resource_atlas(),details,nullptr,invalidate_obd);
             old_lower=details;
         }
     }
@@ -243,7 +273,7 @@ void speed_ui_draw_at(int page,float speed,int32_t x,int32_t y){
         lv_obj_get_coords(canvas,&bounds);
         ESP_LOGI("dashboard","bounds=%d,%d..%d,%d",int(bounds.x1),int(bounds.y1),int(bounds.x2),int(bounds.y2));
     }
-    dashboard::render(pixels,dash_bin_start,frame,entering?nullptr:&prior,invalidate);
+    dashboard::render_layers(pixels,base,resource_atlas(),frame,entering?nullptr:&prior,invalidate);
     if(entering) lv_obj_invalidate(canvas);
     prior=frame;
     previous=page;

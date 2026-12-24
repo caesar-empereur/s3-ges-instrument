@@ -1,3 +1,4 @@
+#include "ui-memory.h"
 #include "configlvgl.h"
 #include <math.h>
 #include "menu-symbols.h"
@@ -421,7 +422,7 @@ static const lv_font_t *menu_icon_font(const char *symbol, const lv_font_t *stan
 
 static const lv_draw_buf_t *menu_icon_mask(int row, const char *symbol, int size)
 {
-    static menu_icon_cache_t cache[CONFIG_CATEGORY_COUNT][ICON_STEPS];
+    static UI_BSS menu_icon_cache_t cache[CONFIG_CATEGORY_COUNT][ICON_STEPS];
     const uint8_t *s = (const uint8_t *)symbol;
     if(row >= CONFIG_CATEGORY_COUNT || (s[0] & 0xF0) != 0xE0 || !s[1] || !s[2]) return NULL;
     uint32_t code = ((s[0] & 15) << 12) | ((s[1] & 63) << 6) | (s[2] & 63);
@@ -429,7 +430,7 @@ static const lv_draw_buf_t *menu_icon_mask(int row, const char *symbol, int size
     if(entry->code == code) return &entry->mask;
 
     // Decode only on a cache miss. All menu symbols fit in 64 x 52.
-    static uint32_t scratch[64 * 52 / 4];
+    static UI_BSS uint32_t scratch[64 * 52 / 4];
     lv_font_glyph_dsc_t glyph;
     if(!lv_font_get_glyph_dsc(menu_icon_font(symbol, &lv_font_montserrat_48), &glyph, code, 0)) return NULL;
     int w = glyph.box_w, h = glyph.box_h;

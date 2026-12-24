@@ -8,8 +8,7 @@
 #include <math.h>
 #include <string.h>
 
-extern const uint8_t voices_start[] asm("_binary_voices_bin_start");
-extern const uint8_t voices_end[] asm("_binary_voices_bin_end");
+#include "../resources.h"
 static esp_codec_dev_handle_t speaker;
 static TaskHandle_t worker;
 static portMUX_TYPE lock=portMUX_INITIALIZER_UNLOCKED;
@@ -82,9 +81,11 @@ void beeper_page(int page,alert_t warning,voice_id_t prompt,bool fix){
 }
 
 static voice_reader_t clip(voice_id_t id,bool english){
-    const uint8_t *p=voices_start;
+    const uint8_t *p=resource_voices();
+    if(!p) return (voice_reader_t){0};
+    const uint8_t *voices_end=p+resource_voice_size();
     int target=(id-1)*2+english;
-    for(int i=0;p+2<=voices_end;i++){
+    for(int i=0;voices_end-p>=2;i++){
         unsigned bytes=p[0]+256u*p[1];
         p+=2;
         if(!bytes || bytes>(unsigned)(voices_end-p)) break;

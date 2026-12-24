@@ -202,7 +202,13 @@ int main(){
     }
     for(int i=0;i<7;i++){
         dashboard::render(frame,assets,dashboard::compose(i,-1,{},200,0));
-        dashboard::render(frame,assets,dashboard::compose(i,960,s,200,0));
+        auto full=dashboard::compose(i,960,s,200,0);
+        dashboard::render(frame,assets,full);
+        if(i==6){
+            memcpy(incremental,assets+i*dashboard::bytes,dashboard::bytes);
+            dashboard::render_layers(incremental,incremental,assets+7*dashboard::bytes,full);
+            assert(!memcmp(frame,incremental,sizeof frame));
+        }
     }
     for(int page=0;page<=4;page++){
         auto prior=dashboard::compose(page,-1,{},200,0);
