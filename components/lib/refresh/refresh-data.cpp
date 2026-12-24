@@ -43,6 +43,21 @@ void lvgl_clear_and_refresh_screen(void);
 // #include "receive-mavlink.h"
 
 #include <math.h>
+#include "instrument-panels.h"
+
+extern "C" bool instrument_drawer_open(){return panels::opened;}
+extern "C" void instrument_drawer_close(){if(panels::opened) panels::toggle(false);}
+extern "C" bool instrument_drawer_swipe(int y,int dx,int dy){
+    if(panels::opened){
+        if(dy<=-45 && -dy>abs(dx)) panels::toggle(false);
+        return true;
+    }
+    if(y<=54 && dy>=55 && dy>abs(dx)){
+        panels::toggle(true);
+        return true;
+    }
+    return false;
+}
 
 String inputString = "";
 bool stringComplete = false;
@@ -71,56 +86,42 @@ static lv_obj_t * rectangle_left_panel = NULL;
 
 volatile unsigned long start_time = 0;
 
-// Original type 1 and 3 are temporarily disabled in the carousel.
-// Right swipe uses prev: type 2 -> inclinometer.
-static const int gfx_pages[] = {
-    GES_TYPE_INCLINOMETER,
-    // 1,
-    2,
-    // 3,
-#if !REFRESH_LAYOUT_STRIP
-    4,
-    5,
-#endif
-    6,
-    9, 10, 11, 12,
-#if !REFRESH_LAYOUT_RECTANGLE
-    7,
-#endif
-};
-static const size_t gfx_page_count = sizeof(gfx_pages) / sizeof(gfx_pages[0]);
+// Keep stable IDs for assets, audio and saved themes.
+static constexpr int gfx_pages[]={2,GES_TYPE_INCLINOMETER,7,4,5,11,10,9,6,13};
+static constexpr int page_count=sizeof(gfx_pages)/sizeof(*gfx_pages);
+static_assert(page_count==CONFIG_SAVE_ITEM_COUNT-CONFIG_SAVE_PAGE_FIRST);
 
-extern "C" int gfx_normalize_screen_type(int current)
-{
-    for(size_t i = 0; i < gfx_page_count; i++) {
-        if(current == gfx_pages[i]) return current;
-    }
-    return 2;
+extern "C" bool gfx_page_available(int i){
+    if(i<0 || i>=page_count) return false;
+    int page=gfx_pages[i];
+    return !(REFRESH_LAYOUT_RECTANGLE && page==7) &&
+           !(REFRESH_LAYOUT_STRIP && (page==4 || page==5));
 }
-
-extern "C" int gfx_next_screen_type(int current)
-{
-    current = gfx_normalize_screen_type(current);
-    for(size_t i = 0; i < gfx_page_count; i++) {
-        if(current == gfx_pages[i]) {
-            if(i + 1 < gfx_page_count) return gfx_pages[i + 1];
-            return USE_LOOP_SLIDE == 1 ? gfx_pages[0] : current;
-        }
-    }
-    return 2;
+static bool visible(int i){
+    return gfx_page_available(i) && config_save_get(config_save_item_t(CONFIG_SAVE_PAGE_FIRST+i));
 }
-
-extern "C" int gfx_prev_screen_type(int current)
-{
-    current = gfx_normalize_screen_type(current);
-    for(size_t i = 0; i < gfx_page_count; i++) {
-        if(current == gfx_pages[i]) {
-            if(i > 0) return gfx_pages[i - 1];
-            return USE_LOOP_SLIDE == 1 ? gfx_pages[gfx_page_count - 1] : current;
-        }
+extern "C" int gfx_normalize_screen_type(int current){
+    int first=0;
+    for(int i=0;i<page_count;i++) if(visible(i)){
+        if(gfx_pages[i]==current) return current;
+        if(!first) first=gfx_pages[i];
     }
-    return 2;
+    return first?first:2;
 }
+static int adjacent(int current,int direction){
+    current=gfx_normalize_screen_type(current);
+    int i=0;
+    while(gfx_pages[i]!=current) ++i;
+    for(int n=1;n<page_count;n++){
+        int j=i+direction*n;
+        if(!USE_LOOP_SLIDE && (j<0 || j>=page_count)) break;
+        j=(j+page_count)%page_count;
+        if(visible(j)) return gfx_pages[j];
+    }
+    return current;
+}
+extern "C" int gfx_next_screen_type(int current){return adjacent(current,1);}
+extern "C" int gfx_prev_screen_type(int current){return adjacent(current,-1);}
 
 uint16_t radar_scan_angle =0;
 
@@ -234,6 +235,13 @@ static ges_data_t get_attitude_display_data(void)
     return data;
 }
 
+// Only the speedometer has a pinned source. Other dashboards retain OBD priority.
+static float dashboard_speed(int page,float obd_speed){
+    if(page==6){
+        if(config_save_get(CONFIG_SAVE_SPEED_SOURCE)==SPEED_OBD) return obd_speed;
+    }else if(isfinite(obd_speed)) return obd_speed;
+    return gps_data_ref.speed_valid ? gps_data_ref.speed_mps*3.6f : NAN;
+}
 static bool is_dashboard(int page){ return page==6 || (page>=9 && page<=12); }
 extern "C" float get_obd_adapter_voltage(void)
 {
@@ -268,8 +276,7 @@ static void update_sounds(alert_t warning,uint32_t now)
     if(is_dashboard(page)){
         auto sample=obd::snapshot();
         auto stamp=(uint32_t)(esp_timer_get_time()/1000);
-        float speed=sample.get(obd::Speed,stamp);
-        if(!isfinite(speed) && gps_data_ref.speed_valid) speed=gps_data_ref.speed_mps*3.6f;
+        float speed=dashboard_speed(page,sample.get(obd::Speed,stamp));
         warning=drive_alert(speed,sample.get(obd::Rpm,stamp),
             {config_save_get(CONFIG_SAVE_SPEED_ENABLE)?config_save_get(CONFIG_SAVE_SPEED_LIMIT):0,
              config_save_get(CONFIG_SAVE_SPEED_END)},
@@ -290,9 +297,8 @@ static void update_sounds(alert_t warning,uint32_t now)
 
 static float get_speedometer_speed(void)
 {
-    float speed=obd::snapshot().get(obd::Speed,esp_timer_get_time()/1000);
-    if(isfinite(speed)) return speed;
-    return gps_data_ref.speed_valid ? gps_data_ref.speed_mps * 3.6f : -1.f;
+    float speed=dashboard_speed(ges_show_type,obd::snapshot().get(obd::Speed,esp_timer_get_time()/1000));
+    return isfinite(speed)?speed:-1.f;
 }
 
 static int16_t get_compass_heading(void)
@@ -356,6 +362,9 @@ static void draw_gfx_screen_at(int screen_type, int32_t x, int32_t y)
         compass_lvgl_draw_at(get_compass_heading(), x, y);
     }
 
+    else if(screen_type == 13){
+        panels::draw_g(ges_data_curr,millis());
+    }
     else if(screen_type == 5){
         gps_ui_draw_at(gps_data_ref,x,y);
     }
@@ -410,13 +419,14 @@ extern "C" void ges_show_handler(){
         alarm_data.attitude_status==0 && attitude_get_angles(&fresh_angles) && alarm_data.attitude_float_valid,
         alarm_data.pitch_f, alarm_data.roll_f, millis());
     update_sounds(warning,millis());
+    panels::status(ges_data_curr,gps_data_ref,esp_timer_get_time()/1000);
     uint32_t sensor_us = (uint32_t)(esp_timer_get_time() - sensor_start_us);
 
     // 姿态页（2、8）直接把 canvas 送屏，其余页面交回 LVGL 送屏。
     // 直接送屏失败过一次就固定退回 LVGL 送屏，避免每帧重复失败。
     static bool direct_present_disabled = false;
     const bool attitude_direct_present = ATTITUDE_DIRECT_PRESENT_ENABLED &&
-        !direct_present_disabled && ges_lvgl_is_attitude_type(ges_show_type);
+        !direct_present_disabled && !panels::active() && ges_lvgl_is_attitude_type(ges_show_type);
     ges_lvgl_set_direct_present(attitude_direct_present);
     lvgl_set_external_present(attitude_direct_present);
     if(attitude_direct_present) {
@@ -574,7 +584,7 @@ extern "C" void ges_show_handler(){
         int64_t ui_start_us = esp_timer_get_time();
         static uint32_t last_gps_draw;
         const bool draw_gps=ges_show_type==5 && (screen_changed || millis()-last_gps_draw>=250);
-        if(draw_gps || (!gfx_screen_updated && ges_show_type!=5) || ges_lvgl_is_attitude_type(ges_show_type) || ges_show_type==4){
+        if(ges_show_type==13 || draw_gps || (!gfx_screen_updated && ges_show_type!=5) || ges_lvgl_is_attitude_type(ges_show_type) || ges_show_type==4){
             if(draw_gps) last_gps_draw=millis();
             draw_current_gfx_screen();
             gfx_screen_updated = true;
@@ -598,7 +608,7 @@ extern "C" void ges_show_handler(){
         }
 
         int64_t lvgl_start_us = esp_timer_get_time();
-        if(ges_lvgl_is_attitude_type(ges_show_type) || ges_show_type == 4 || ges_show_type == 5) {
+        if(ges_lvgl_is_attitude_type(ges_show_type) || ges_show_type == 4 || ges_show_type == 5 || ges_show_type==13) {
             lv_timer_handler();
         }
         uint32_t lvgl_us = (uint32_t)(esp_timer_get_time() - lvgl_start_us);

@@ -62,6 +62,32 @@ struct TiltGravity {
         return gravity;
     }
 };
+// A separate gravity estimate prevents the horizon's automatic re-levelling
+// from cancelling a sustained turn or braking event.
+struct GForce {
+    Vec up{}, filtered{};
+    unsigned rotation=4;
+    constexpr Vec sample(Vec acc,Vec dps,Vec initial,float dt,unsigned turns){
+        if(rotation!=turns || dt>=.05f || dt<=0){
+            rotation=turns;
+            up=initial;
+            filtered={};
+        }else{
+            up=up+up.cross(dps)*(dt*rad);
+            up=up*(1.f/up.norm());
+            Vec error=acc+up*(-1);
+            if(error.norm()<.045f){
+                up=up+error*(dt/(1.5f+dt));
+                up=up*(1.f/up.norm());
+            }
+        }
+        Vec linear=screen_gravity(acc+up*(-1),turns);
+        filtered=filtered+(linear+filtered*(-1))*(dt/(.075f+dt));
+        // Inertial load opposes vehicle acceleration. Body axes are forward
+        // and left, so braking moves the dot up and a left turn moves it right.
+        return {filtered.y,filtered.x,0};
+    }
+};
 struct Filter {
     float w=1,x=0,y=0,z=0;
     constexpr void align(Vec a) {

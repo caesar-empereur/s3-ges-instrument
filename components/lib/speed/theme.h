@@ -19,8 +19,7 @@ struct Themes {
     }
     Choice touch(int page,int x,int y,int dx,int dy) const {
         if(slot(page)<0) return Choice::none;
-        if(current<0)
-            return y<=80 && dy>=60 && dy>abs(dx) ? Choice::open : Choice::none;
+        if(current<0) return Choice::none;
         if(abs(dy)>=45 && abs(dy)>abs(dx)) return dy<0?Choice::up:Choice::down;
         if(abs(dx)>24 || abs(dy)>24) return Choice::consume;
         if(x<87 || x>=393 || y<194 || y>=286) return Choice::cancel;

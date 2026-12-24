@@ -41,3 +41,36 @@ constexpr bool tilt_response(){
     return near(Filter{}.angles(tilt.gravity,false).y,30);
 }
 static_assert(tilt_response());
+
+// Vertical PCB: right is +X and forward is -Z. Holding acceleration
+// longer than the horizon recovery window must not erase the measurement.
+constexpr bool meter_response(){
+    GForce meter;
+    Vec up=body({0,1,0},2),point{};
+    for(int i=0;i<300;i++)
+        point=meter.sample(body({.3f,1,-.4f},2),{},up,.005f,0);
+    if(!near(point.x,-.3f) || !near(point.y,.4f) || !near(point.norm(),.5f)) return false;
+    for(int i=0;i<200;i++) point=meter.sample(up,{},up,.005f,0);
+    if(point.norm()>.001f) return false;
+    Vec slope={.5f,0,.8660254f};
+    meter={};
+    if(meter.sample(slope,{},slope,.005f,0).norm()>.001f) return false;
+    for(unsigned turns=0;turns<4;turns++){
+        Vec vertical=body({0,1,0},2);
+        Vec right=body({1,0,0},2);
+        for(unsigned j=0;j<turns;j++){
+            vertical=screen_gravity(vertical,3);
+            right=screen_gravity(right,3);
+        }
+        meter={};
+        for(int i=0;i<180;i++)
+            point=meter.sample(vertical+right*.5f+Vec{-.5f,0,0},{},vertical,.005f,turns);
+        if(!near(point.x,-.5f) || !near(point.y,-.5f)) return false;
+        // Left turn and acceleration push the ball right and down.
+        for(int i=0;i<180;i++)
+            point=meter.sample(vertical+right*(-.5f)+Vec{.5f,0,0},{},vertical,.005f,turns);
+        if(!near(point.x,.5f) || !near(point.y,.5f)) return false;
+    }
+    return true;
+}
+static_assert(meter_response());

@@ -89,6 +89,7 @@ static void sample_task(void*){
         delay(1500);
     }
     imu::GravityFusion fusion;
+    imu::GForce meter;
     imu::AngleResponse response;
     auto &filter=fusion.attitude;
     Vec trim{};
@@ -106,7 +107,7 @@ static void sample_task(void*){
         remount_requested=false;
         portEXIT_CRITICAL(&guard);
         if(reset){
-            fusion={}; response={}; trim={};
+            fusion={}; meter={}; response={}; trim={};
             axis=0;
             quiet=0;
             bias={};
@@ -186,7 +187,15 @@ static void sample_task(void*){
             Vec residual{};
             if(fusion.step(acc,rate,dt,(uint32_t)(now/1000),clipped,residual)){
                 trim=trim+residual;
+                // Correct long-term gyro drift only near the static 1 g norm.
+                if(fabsf(fusion.gravity-1.f)<.012f) meter.up=filter.up();
             }
+            if(!clipped && dt>0 && dt<.05f){
+                Vec point=meter.sample(acc,rate,filter.up(),dt,turns);
+                data.g_right=point.x;
+                data.g_forward=-point.y;
+                data.g_valid=true;
+            }else meter={};
             d.rest_confirmed=fusion.long_rest.stationary;
             float kp=d.fusion_enabled?fusion.kp:0;
             Vec v;

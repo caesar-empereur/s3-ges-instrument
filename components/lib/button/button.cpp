@@ -254,8 +254,15 @@ void button_poll(void) {
         if(!page || speed_theme_action(page,Choice::consume)) return;
         action=Action::left;
     }else if(!actions || xQueueReceive(actions,&action,0)!=pdTRUE) return;
+    if(instrument_drawer_open()){
+        instrument_drawer_close();
+        lvgl_ignore_gfx_gesture_until_release();
+        return;
+    }
     Choice op=action==Action::left?Choice::up:action==Action::right?Choice::down:
               action==Action::confirm?Choice::accept:action==Action::back?Choice::cancel:Choice::none;
+    if(action==Action::back && dashboard::Themes::slot(page)>=0 && !speed_theme_action(page,Choice::consume))
+        op=Choice::open;
     if(speed_theme_action(page,op)){
         lvgl_ignore_gfx_gesture_until_release();
         audio_beep_play();

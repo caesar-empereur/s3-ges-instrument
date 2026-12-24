@@ -33,7 +33,7 @@
 #include "../gps/gps-link-diag.h"
 #include "../gps/track-recorder.h"
 #include "../wireless/elm-diag.h"
-#define CONFIG_MENU_COUNT 27
+#define CONFIG_MENU_COUNT 29
 #define CONFIG_CATEGORY_COUNT 6
 // Reuse one set of rows across categories, including the top level.
 #define MENU_ROW_COUNT 8
@@ -190,7 +190,7 @@ typedef enum {
     CONFIG_ACTIVE_STATUS,
     CONFIG_ACTIVE_OBD_LINK,
     CONFIG_ACTIVE_SLOPE, CONFIG_ACTIVE_DRIVE, CONFIG_ACTIVE_POWER_AUDIO, CONFIG_ACTIVE_MAP_AUDIO,
-    CONFIG_ACTIVE_THEME
+    CONFIG_ACTIVE_SOURCE, CONFIG_ACTIVE_PAGES, CONFIG_ACTIVE_THEME
 } config_active_screen_t;
 
 static config_active_screen_t active_config_screen = CONFIG_ACTIVE_MAIN;
@@ -221,6 +221,10 @@ static void gps_link_screen_init(void);
 static void obd_link_screen_init(void);
 static lv_obj_t *obd_link_screen;
 static void heading_screen_init(void);
+static lv_obj_t *source_screen, *source_list, *pages_screen, *checks[10];
+static int check_count;
+static void source_screen_init(void);
+static void pages_screen_init(void);
 static void track_screen_init(void);
 static void track_screen_update(lv_timer_t * timer);
 
@@ -265,6 +269,8 @@ static config_menu_item_t menu_items[CONFIG_MENU_COUNT] = {
     {I18N_ALARM_DRIVE, MENU_ICON_DRIVE, 0xC4ADFF, &alarm_pages[DRIVE], alarm_screen_init},
     {I18N_VOICE_SYSTEM, LV_SYMBOL_POWER, 0x77FFB5, &alarm_pages[POWER_AUDIO], alarm_screen_init},
     {I18N_VOICE_MAP, LV_SYMBOL_GPS, 0xFFE572, &alarm_pages[MAP_AUDIO], alarm_screen_init},
+    {I18N_MENU_SPEED_SOURCE, LV_SYMBOL_GPS, 0x79D6FF, &source_screen, source_screen_init},
+    {I18N_MENU_PAGES, LV_SYMBOL_LIST, 0x6DFFE4, &pages_screen, pages_screen_init},
     {I18N_MENU_THEME, LV_SYMBOL_TINT, 0xFF9AD8, &theme_screen, theme_screen_init},
 };
 
@@ -289,8 +295,8 @@ static const config_category_t categories[CONFIG_CATEGORY_COUNT] = {
     {{I18N_MENU_SOUND_SETTINGS, LV_SYMBOL_VOLUME_MAX, 0xFFA873, NULL, NULL}, 6,
      {CONFIG_ACTIVE_SOUND, CONFIG_ACTIVE_POWER_AUDIO, CONFIG_ACTIVE_ALARM, CONFIG_ACTIVE_SLOPE,
       CONFIG_ACTIVE_DRIVE, CONFIG_ACTIVE_MAP_AUDIO}},
-    {{I18N_MENU_INSTRUMENTS, MENU_ICON_DIAL, 0xC2ADFF, NULL, NULL}, 4,
-     {CONFIG_ACTIVE_UNIT, CONFIG_ACTIVE_SPEED_RANGE, CONFIG_ACTIVE_PRESSURE, CONFIG_ACTIVE_HEADING}},
+    {{I18N_MENU_INSTRUMENTS, MENU_ICON_DIAL, 0xC2ADFF, NULL, NULL}, 6,
+     {CONFIG_ACTIVE_UNIT, CONFIG_ACTIVE_SPEED_RANGE, CONFIG_ACTIVE_SOURCE, CONFIG_ACTIVE_PAGES, CONFIG_ACTIVE_PRESSURE, CONFIG_ACTIVE_HEADING}},
     {{I18N_MENU_SENSORS, LV_SYMBOL_REFRESH, 0xFF909C, NULL, NULL}, 5,
      {CONFIG_ACTIVE_ATTITUDE_ZERO, CONFIG_ACTIVE_ATTITUDE_FUSION, CONFIG_ACTIVE_GYRO_LINK, CONFIG_ACTIVE_GPS_LINK, CONFIG_ACTIVE_OBD_LINK}},
     {{I18N_MENU_RECORDS_FILES, LV_SYMBOL_DIRECTORY, 0xFFDE72, NULL, NULL}, 3,
@@ -1222,6 +1228,8 @@ static void apply_button_focus(lv_obj_t * obj, bool focused)
 static int child_control_count(void)
 {
     if(active_config_screen == CONFIG_ACTIVE_GYRO_RECORD) return 1;
+    if(active_config_screen == CONFIG_ACTIVE_SOURCE) return 1;
+    if(active_config_screen == CONFIG_ACTIVE_PAGES) return check_count;
     if(active_config_screen == CONFIG_ACTIVE_HEADING) return 1;
     if(alarm_group()>=0) return control_count[alarm_group()];
     if(active_config_screen == CONFIG_ACTIVE_TRACK) return 3;
@@ -1249,6 +1257,8 @@ static lv_obj_t * child_focus_obj(int index)
     if(active_config_screen == CONFIG_ACTIVE_ROTATION) return rotation_list;
     if(active_config_screen == CONFIG_ACTIVE_BRIGHTNESS) return brightness_slider;
     if(active_config_screen == CONFIG_ACTIVE_GYRO_RECORD) return gyro_record_button;
+    if(active_config_screen == CONFIG_ACTIVE_SOURCE) return source_list;
+    if(active_config_screen == CONFIG_ACTIVE_PAGES) return checks[index];
     if(active_config_screen == CONFIG_ACTIVE_HEADING) return heading_list;
     if(active_config_screen == CONFIG_ACTIVE_TRACK)
         return index == 0 ? track_mode_list : index == 1 ? track_interval_slider : track_manual_button;
@@ -1338,6 +1348,17 @@ static void adjust_focused_config_value(int direction)
         return;
     }
 
+    if(active_config_screen == CONFIG_ACTIVE_SOURCE) {
+        set_option_value(source_list, CONFIG_SAVE_SPEED_SOURCE, !config_save_get(CONFIG_SAVE_SPEED_SOURCE));
+        audio_beep_play();
+        return;
+    }
+    if(active_config_screen == CONFIG_ACTIVE_PAGES) {
+        lv_obj_t *box=checks[selected_child_control];
+        lv_obj_set_state(box,LV_STATE_CHECKED,!lv_obj_has_state(box,LV_STATE_CHECKED));
+        lv_obj_send_event(box,LV_EVENT_VALUE_CHANGED,NULL);
+        return;
+    }
     if(active_config_screen == CONFIG_ACTIVE_HEADING) {
         set_option_value(heading_list, CONFIG_SAVE_HEADING_SOURCE,
                          config_save_get(CONFIG_SAVE_HEADING_SOURCE) == 0 ? 1 : 0);
@@ -2542,6 +2563,51 @@ static lv_obj_t * create_setting_slider(lv_obj_t * page, int y, config_save_item
     return slider;
 }
 
+static void source_screen_init(void)
+{
+    lv_obj_t *page=create_page_shell(&source_screen);
+    create_option_label(page,i18n_get(I18N_MENU_SPEED_SOURCE),40,202);
+    source_list=create_option_list(page,"GPS","OBD",280,160,CONFIG_SAVE_SPEED_SOURCE);
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+}
+
+static void page_changed(lv_event_t *event)
+{
+    lv_obj_t *box=lv_event_get_target(event);
+    config_save_item_t key=(config_save_item_t)(intptr_t)lv_event_get_user_data(event);
+    bool enable=lv_obj_has_state(box,LV_STATE_CHECKED);
+    bool any=false;
+    for(int i=0;i<check_count;i++) any |= lv_obj_has_state(checks[i],LV_STATE_CHECKED);
+    if(!any || !config_save_set(key,enable))
+        lv_obj_set_state(box,LV_STATE_CHECKED,config_save_get(key));
+    else audio_beep_play();
+}
+
+static void pages_screen_init(void)
+{
+    lv_obj_t *page=create_page_shell(&pages_screen);
+    create_calibration_text(page,i18n_get(I18N_MENU_PAGES),60,38,360,44,0xFFFFFF);
+    check_count=0;
+    for(int i=0;i<10;i++){
+        if(!gfx_page_available(i)) continue;
+        config_save_item_t key=CONFIG_SAVE_PAGE_FIRST+i;
+        lv_obj_t *box=lv_checkbox_create(page);
+        lv_checkbox_set_text_static(box,i18n_get(I18N_PAGE_ATT+i));
+        lv_obj_set_style_text_font(box,&app_font_22,0);
+        lv_obj_set_style_text_color(box,lv_color_white(),0);
+        lv_obj_set_style_pad_all(box,9,0);
+        lv_obj_set_size(box,172,50);
+        lv_obj_set_style_text_font(box,&lv_font_montserrat_28,LV_PART_INDICATOR);
+        lv_obj_set_pos(box,82+179*(check_count%2),94+70*(check_count/2));
+        lv_obj_set_state(box,LV_STATE_CHECKED,config_save_get(key));
+        lv_obj_add_event_cb(box,page_changed,LV_EVENT_VALUE_CHANGED,(void*)(intptr_t)key);
+        checks[check_count++]=box;
+    }
+    add_left_return_hotspot(page);
+    enable_screen_right_return(page);
+}
+
 static void heading_screen_init(void)
 {
     lv_obj_t * page = create_page_shell(&heading_screen);
@@ -2994,6 +3060,8 @@ void configlvgl_ui_init(void)
     theme_screen_init();
     gyro_link_screen_init();
     heading_screen_init();
+    source_screen_init();
+    pages_screen_init();
     track_screen_init();
     gps_link_screen_init();
     gyro_record_screen_init();
@@ -3023,6 +3091,7 @@ static void refresh_language_async(void * user_data)
     lv_obj_t * old_theme_screen = theme_screen;
     lv_obj_t * old_attitude_fusion_screen = attitude_fusion_screen;
     lv_obj_t * old_gyro_link_screen = gyro_link_screen;
+    lv_obj_t *old_source=source_screen, *old_pages=pages_screen;
     lv_obj_t * old_heading_screen = heading_screen;
     lv_obj_t * old_track_screen = track_screen;
     lv_obj_t * old_gps_link_screen = gps_link_screen;
@@ -3047,6 +3116,8 @@ static void refresh_language_async(void * user_data)
     theme_screen_init();
     gyro_link_screen_init();
     heading_screen_init();
+    source_screen_init();
+    pages_screen_init();
     track_screen_init();
     gps_link_screen_init();
     gyro_record_screen_init();
@@ -3073,6 +3144,8 @@ static void refresh_language_async(void * user_data)
     lv_obj_delete(old_attitude_fusion_screen);
     lv_obj_delete(old_gyro_link_screen);
     lv_obj_delete(old_heading_screen);
+    lv_obj_delete(old_source);
+    lv_obj_delete(old_pages);
     lv_obj_delete(old_track_screen);
     lv_obj_delete(old_gps_link_screen);
     lv_obj_delete(old_gyro_record_screen);

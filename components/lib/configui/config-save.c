@@ -17,7 +17,8 @@ static const char *const zero_keys[4]={CONFIG_ATTITUDE_ZERO_KEY,"zero_90","zero_
 static attitude_angles_t attitude_zero[4];
 static bool attitude_zero_set[4];
 static uint8_t rotation;
-static uint8_t menu_theme;
+static uint8_t menu_theme, speed_source = SPEED_GPS;
+static uint8_t visible_pages[10]={1,1,1,1,1,1,1,1,1,1};
 static bool attitude_zero_valid(attitude_angles_t a)
 {
     return isfinite(a.roll) && isfinite(a.pitch) && isfinite(a.yaw)
@@ -59,7 +60,9 @@ static const char * const config_keys[CONFIG_SAVE_ITEM_COUNT] = {
     "rotation",
     "slope_on", "slope_pitch", "slope_roll", "speed_on", "speed_limit", "rpm_100",
     "rpm_on", "start_sound", "off_sound", "plug_sound", "map_sound", "fix_sound",
-    "speed_end", "rpm_end_100", "menu_theme",
+    "speed_end", "rpm_end_100", "menu_theme", "speed_src",
+    "pg_att","pg_slope","pg_map","pg_compass","pg_gps",
+    "pg_obd","pg_road","pg_rpm","pg_speed","pg_g",
 };
 
 static const char * const config_names[CONFIG_SAVE_ITEM_COUNT] = {
@@ -79,7 +82,9 @@ static const char * const config_names[CONFIG_SAVE_ITEM_COUNT] = {
     "rotation",
     "slope_on", "slope_pitch", "slope_roll", "speed_on", "speed_limit", "rpm_100",
     "rpm_on", "start_sound", "off_sound", "plug_sound", "map_sound", "fix_sound",
-    "speed_end", "rpm_end_100", "menu_theme",
+    "speed_end", "rpm_end_100", "menu_theme", "speed_src",
+    "pg_att","pg_slope","pg_map","pg_compass","pg_gps",
+    "pg_obd","pg_road","pg_rpm","pg_speed","pg_g",
 };
 
 uint8_t config_speed_unit = KNOT;
@@ -113,7 +118,10 @@ static bool config_pressure_is_valid(uint32_t pressure_hpa)
 
 static uint8_t * config_value_ptr(config_save_item_t item)
 {
+    if(item>=CONFIG_SAVE_PAGE_FIRST && item<CONFIG_SAVE_ITEM_COUNT)
+        return &visible_pages[item-CONFIG_SAVE_PAGE_FIRST];
     switch(item) {
+        case CONFIG_SAVE_SPEED_SOURCE: return &speed_source;
         case CONFIG_SAVE_SPEED_UNIT:
             return &config_speed_unit;
         case CONFIG_SAVE_ALTITUDE_UNIT:
@@ -164,7 +172,9 @@ static uint8_t * config_value_ptr(config_save_item_t item)
 
 static bool config_value_is_valid(config_save_item_t item, uint8_t value)
 {
+    if(item>=CONFIG_SAVE_PAGE_FIRST && item<CONFIG_SAVE_ITEM_COUNT) return value<=1;
     switch(item) {
+        case CONFIG_SAVE_SPEED_SOURCE:
         case CONFIG_SAVE_SPEED_UNIT:
         case CONFIG_SAVE_HEADING_SOURCE:
         case CONFIG_SAVE_TRACK_MODE:

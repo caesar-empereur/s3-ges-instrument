@@ -70,7 +70,8 @@ int main(){
         assert(t.value(page)==0);
         assert(t.touch(page,240,81,0,90)==Choice::none);
         assert(t.touch(page,240,20,80,70)==Choice::none);
-        t.apply(page,t.touch(page,240,20,0,90));
+        assert(t.touch(page,240,20,0,90)==Choice::none);
+        t.apply(page,Choice::open);
         assert(t.caption()==(page==6?0:page==9?1:4));
         assert(t.touch(page,240,20,100,0)==Choice::consume);
         t.apply(page,t.touch(page,120,240,0,0));

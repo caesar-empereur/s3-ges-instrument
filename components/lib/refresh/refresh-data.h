@@ -18,8 +18,12 @@ void show_gesture();  //显示红屏, 并标记红屏状态为true, - 函数定�
 // void lvgl_custom_handler();    //进入lvgl控制, 此函数检测红屏标记值, 如果不处于红屏状态, 调用 lv_timer_handler();
 void return_to_lvgl(); //退出红屏状态, 并切换到menu屏幕
 void update_gfx_screen();
+bool instrument_drawer_open(void);
+bool instrument_drawer_swipe(int y,int dx,int dy);
+void instrument_drawer_close(void);
 void ges_show_handler();       //进入lvgl控制, 此函数检测红屏标记值, 如果不处于红屏状态, 调用 lv_timer_handler();
 extern int ges_show_type;
+bool gfx_page_available(int index);
 int gfx_next_screen_type(int current);
 int gfx_prev_screen_type(int current);
 int gfx_normalize_screen_type(int current);
@@ -30,7 +34,7 @@ float get_obd_adapter_voltage(void);
 } /*extern "C"*/
 #endif
 
-#define GFX_SCREENS    12  // Maximum page ID; carousel order is defined by gfx_pages.
+#define GFX_SCREENS    13  // Maximum page ID; carousel order is defined by gfx_pages.
 // Actual pages (including the rectangle map exclusion) are selected by gfx_pages.
 #define GFX_SWITCH_SCREENS GFX_SCREENS
 #define USE_LOOP_SLIDE 1   //是否允许连续滑屏 (屏幕3→屏幕1) 这样

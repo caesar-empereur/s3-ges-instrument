@@ -70,9 +70,45 @@ void show_picker(){
     lv_image_set_src(caption,&image);
     lv_obj_remove_flag(popup,LV_OBJ_FLAG_HIDDEN);
 }
-uint16_t *pixels;
+uint16_t *pixels,*lower_pixels;
+lv_obj_t *lower,*scroll_mark;
+int offset,target;
+void layout_obd(int pos){
+    lv_obj_set_y(canvas,-pos);
+    lv_obj_set_y(lower,480-pos);
+    lv_obj_set_y(scroll_mark,22+pos*218/480);
+}
+void close_obd(){
+    if(!lower) return;
+    lv_obj_delete(lower);
+    lv_obj_delete(scroll_mark);
+    heap_caps_free(lower_pixels);
+    lower=nullptr;
+    lower_pixels=nullptr;
+}
+void open_obd(){
+    offset=target=0;
+    if(lower){layout_obd(0); return;}
+    lower_pixels=(uint16_t*)heap_caps_malloc(480*480*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!lower_pixels) return; // low memory: switch blocks on the shared canvas
+    lower=lv_canvas_create(screen);
+    lv_canvas_set_buffer(lower,lower_pixels,480,480,LV_COLOR_FORMAT_RGB565);
+    lv_obj_remove_flag(lower,lv_obj_flag_t(LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE));
+    scroll_mark=lv_obj_create(screen);
+    lv_obj_remove_style_all(scroll_mark);
+    lv_obj_set_size(scroll_mark,4,218);
+    lv_obj_set_x(scroll_mark,473);
+    lv_obj_set_style_bg_color(scroll_mark,lv_color_hex(0xffb629),0);
+    lv_obj_set_style_bg_opa(scroll_mark,LV_OPA_COVER,0);
+    layout_obd(0);
+}
+void invalidate_obd(int x1,int y1,int x2,int y2){
+    int y=480-offset;
+    lv_area_t area{x1,y1+y,x2,y2+y};
+    lv_obj_invalidate_area(lower,&area);
+}
 void invalidate(int x1,int y1,int x2,int y2){
-    lv_area_t area{x1,y1,x2,y2};
+    lv_area_t area{x1,y1-offset,x2,y2-offset};
     lv_obj_invalidate_area(canvas,&area);
 }
 }
@@ -89,6 +125,12 @@ bool speed_theme_action(int page,Choice op){
     return true;
 }
 bool speed_theme_touch(int page,int x,int y,int dx,int dy){
+    if(page==11 && abs(dy)>abs(dx) && abs(dy)>=40){
+        if((dy>0 && y<=54) || (dy<0 && y>=440)) return false;
+        int rows=std::clamp((abs(dy)+70)/140,1,3);
+        target=lower?std::clamp(target+(dy<0?rows:-rows)*160,0,480):(dy<0?480:0);
+        return true;
+    }
     return speed_theme_action(page,themes.touch(page,x,y,dx,dy));
 }
 lv_obj_t *speed_ui_get_canvas(){
@@ -98,6 +140,7 @@ lv_obj_t *speed_ui_get_canvas(){
     if(!screen){
         settings(false);
         screen=lv_obj_create(nullptr);
+        lv_obj_add_event_cb(screen,[](lv_event_t*){close_obd();},LV_EVENT_SCREEN_UNLOADED,nullptr);
         lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_bg_color(screen,lv_color_black(),0);
     }
@@ -151,7 +194,12 @@ void speed_ui_draw_at(int page,float speed,int32_t x,int32_t y){
     if(next<=now_us) next+=period;
     uint32_t elapsed=now-last;
     last=now;
-    const int index=page==6 ? config_save_get(CONFIG_SAVE_SPEED_RANGE) : page-6;
+    if(entering){
+        if(page==11) open_obd();
+        else { close_obd(); offset=target=0; }
+    }
+    const int index=page==6 ? config_save_get(CONFIG_SAVE_SPEED_RANGE) :
+                    page==11 && !lower && target ? 6 : page-6;
     const auto sample=obd::snapshot();
     auto frame=dashboard::compose(index,speed,sample,now,time(nullptr),
         config_save_get(CONFIG_SAVE_SPEED_LIMIT),100*config_save_get(CONFIG_SAVE_RPM_HUNDREDS));
@@ -165,12 +213,27 @@ void speed_ui_draw_at(int page,float speed,int32_t x,int32_t y){
     if(index<=3){
         const auto metric=index==3?obd::Rpm:obd::Speed;
         uint32_t stamp=std::isfinite(sample.get(metric,now))?sample.stamp[metric]:0;
+        if(page==6 && config_save_get(CONFIG_SAVE_SPEED_SOURCE)==SPEED_GPS) stamp=0;
         frame.needle=needle.update(frame.needle,stamp,now,entering);
     }
     if(index==4){
         if(entering) phase=0;
         else if(speed>0) phase=fmodf(phase+std::min<uint32_t>(elapsed,80)*std::min(1.3f,speed*.006f),256.f);
         frame.road=int(phase);
+    }
+    if(page==11 && lower){
+        static dashboard::Frame old_lower;
+        if(offset!=target){
+            int step=std::clamp(int(elapsed)*2,16,112);
+            offset+=std::clamp(target-offset,-step,step);
+            layout_obd(offset);
+        }
+        auto details=dashboard::compose(6,speed,sample,now,time(nullptr),
+            config_save_get(CONFIG_SAVE_SPEED_LIMIT),100*config_save_get(CONFIG_SAVE_RPM_HUNDREDS));
+        if(entering || !(details==old_lower)){
+            dashboard::render(lower_pixels,dash_bin_start,details,entering?nullptr:&old_lower,invalidate_obd);
+            old_lower=details;
+        }
     }
     if(!entering && frame==prior) return;
     if(entering){

@@ -685,6 +685,12 @@ static uint16_t gesture_start_ui_y(uint16_t physical_x, uint16_t physical_y)
     return ui_y;
 }
 
+static bool handle_instrument_swipe(int x,int y,int dx,int dy){
+    if(instrument_drawer_open()) return instrument_drawer_swipe(y,dx,dy);
+    if(speed_theme_touch(ges_show_type,x,y,dx,dy)) return true;
+    return instrument_drawer_swipe(y,dx,dy);
+}
+
 static bool point_in_gfx_switch_area(uint16_t x, uint16_t y)
 {
 #if REFRESH_LAYOUT_STRIP
@@ -709,7 +715,7 @@ static void switch_gfx_screen_by_ui_swipe(int32_t ui_dx, int32_t ui_dy,
     int32_t distance_sq = ui_dx * ui_dx + ui_dy * ui_dy;
     bool distance_ready =
         distance_sq >= (GESTURE_DISTANCE_PIXEL * GESTURE_DISTANCE_PIXEL);
-    if(speed_theme_touch(ges_show_type,start_ui_x,start_ui_y,ui_dx,ui_dy)){
+    if(handle_instrument_swipe(start_ui_x,start_ui_y,ui_dx,ui_dy)){
         audio_beep_play();
         return;
     }
@@ -1059,7 +1065,10 @@ static bool handle_map_touch_sample(bool pressed, const uint16_t * raw_x,
                      (long)ui_dy,
                      edge_candidate ? 1 : 0);
 
-            if(!REFRESH_LAYOUT_RECTANGLE &&
+            if(instrument_drawer_swipe(start_y,ui_dx,ui_dy)){
+                audio_beep_play();
+            }
+            else if(!REFRESH_LAYOUT_RECTANGLE &&
                distance_ready && starts_from_bottom && ui_dy < 0 && -ui_dy > abs(ui_dx)) {
                 audio_beep_play();
                 return_to_lvgl();
@@ -1165,7 +1174,7 @@ static bool handle_map_touch_sample(bool pressed, const uint16_t * raw_x,
     bool still_drag_candidate =
         total_distance_sq <= (GESTURE_DISTANCE_PIXEL * GESTURE_DISTANCE_PIXEL);
 
-    if(!map_drag_active && hold_ready && still_drag_candidate) {
+    if(!map_drag_active && start_y>54 && hold_ready && still_drag_candidate) {
         map_drag_active = true;
         edge_candidate = false;
         last_x = ui_x[0];
@@ -1425,7 +1434,7 @@ void lvgl_check_touch(){
             return;
         }
 #else
-        if(ges_show_type == 7 && !ignore_gfx_gesture_until_release) {
+        if(ges_show_type == 7 && !instrument_drawer_open() && !ignore_gfx_gesture_until_release) {
             handle_map_touch_sample(pressed, raw_x, raw_y, touch_cnt);
             ges_show_handler();
             gfx_loop_yield();
@@ -1545,7 +1554,7 @@ void lvgl_check_touch(){
             printf("Detected UI gesture: dx:%4d, dy:%4d, start_x:%u, start_y:%u, rotation:%u\n",
                           int(ui_dx), int(ui_dy), start_ui_x, start_ui_y, display_idf_get_rotation());
 
-            if(speed_theme_touch(ges_show_type,start_ui_x,start_ui_y,ui_dx,ui_dy)){
+            if(handle_instrument_swipe(start_ui_x,start_ui_y,ui_dx,ui_dy)){
                 audio_beep_play();
                 lastPressed=false;
                 ges_show_handler();

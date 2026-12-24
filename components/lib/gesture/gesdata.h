@@ -36,6 +36,8 @@ typedef struct {
     float gps_longitude;
     /* 0=normal, 1=waiting for stationary gyro calibration, 2=range exceeded. */
     int16_t attitude_status;
+    bool g_valid;
+    float g_right, g_forward; // Felt inertial load, positive right and forward.
 } ges_data_t;
 
 #endif
