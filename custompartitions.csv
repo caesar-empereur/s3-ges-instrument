@@ -1,7 +1,4 @@
-# Name,   Type, SubType, Offset,  Size, Flags
-nvs,      data, nvs,     0x11000, 0x5000,
-otadata,  data, ota,     0x16000, 0x2000,
-app0,     app,  ota_0,   0x20000, 0x5c0000,
-app1,     app,  ota_1,   0x5e0000,0x5c0000,
-spiffs,   data, spiffs,  0xba0000,0x450000,
-coredump, data, coredump,0xFF0000,0x10000,
+# Name, Type, SubType, Offset, Size, Flags
+nvs, data, nvs, 0x11000, 0x5000,
+factory, app, factory, 0x20000, 0xb80000,
+assets, data, 0x40, 0xba0000, 0x460000,

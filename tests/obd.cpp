@@ -2,6 +2,7 @@
 #include "../components/lib/wireless/elm-poll.h"
 #include "../components/lib/wireless/elm-trace.h"
 #include <cassert>
+#include <initializer_list>
 int main(){
     using namespace obd;
     Trace trace;
@@ -48,7 +49,9 @@ int main(){
     assert(pair.data.stamp[Speed]==250 && pair.data.stamp[Rpm]==250);
     assert(!strcmp(plan.next(650),"0105"));
     plan.complete("0105",false,"NO DATA",670);
-    assert(!strcmp(plan.next(671),"010C0D1"));
+    assert(!strcmp(plan.next(671),"221E12"));
+    plan.complete("221E12",true,"621E1201",672);
+    assert(!strcmp(plan.next(673),"010C0D1"));
     plan.complete("010C0D1",false,"?",680);
     assert(!strcmp(plan.next(681),"010C0D"));
     plan.complete("010C0D",false,nullptr,800);
@@ -57,8 +60,65 @@ int main(){
     plan.complete("010D",true,"410D00",10);
     plan.complete("ATDP",false,"ISO 9141-2",30);
     assert(plan.mode==PollPlan::single);
+    assert(!strcmp(plan.next(100),"010D") && !strcmp(plan.next(200),"010C"));
+    assert(!strcmp(plan.next(300),"221E12"));
+    plan.complete("221E12",false,"NO DATA",320);
+    assert(!plan.gearRetryMs());
+    plan.complete("221E12",false,nullptr,700);
+    assert(!plan.gearRetryMs());
+    plan.complete("221E12",false,"NO DATA",1100);
+    assert(plan.gearRetryMs()==15000);
+    for(int t=1200;t<16100;t+=100) assert(strcmp(plan.next(t),"221E12"));
+    for(auto mode:{PollPlan::single,PollPlan::paired,PollPlan::fast}){
+        PollPlan p;
+        p.mode=mode;
+        uint32_t now=0xfffffc00u; // cross the uint32_t clock wrap
+        auto waitGear=[&](){
+            for(unsigned elapsed=110;elapsed<=3000;elapsed+=110){
+                now+=110;
+                if(!strcmp(p.next(now),"221E12")) return elapsed;
+            }
+            return 0u;
+        };
+        assert(waitGear());
+        p.complete("221E12",true,"621E1202",now);
+        for(unsigned miss=1;miss<=4;++miss){
+            auto dt=waitGear();
+            assert(dt && (miss<=3 ? dt<1000 : dt>=1500));
+            p.complete("221E12",false,miss==2?nullptr:"NO DATA",now);
+            p.complete("010D",true,"410D01",now);
+            assert(p.gearRetryMs()==(miss>=3?1500u:0u));
+        }
+        assert(waitGear()>=1500);
+        p.complete("221E12",true,"621E1203",now);
+        assert(!p.gearMisses && !p.gearRetryMs());
+        auto dt=waitGear();
+        assert(dt && dt<1000);
+        p={};
+        assert(!p.gearSupported && !p.gearMisses);
+    }
+    Decoder box;
+    box.data.online=true;
+    assert(box.parse("221E12","221E12\r62 1E 12 46\r>",100));
+    assert(box.data.current_gear(101)==Gear::park);
+    assert(box.data.current_gear(1601)==Gear::unknown);
+    assert(gear_code(50)==Gear::neutral && gear_code(60)==Gear::reverse);
+    for(unsigned i=1;i<=8;i++){
+        char response[16];
+        snprintf(response,sizeof response,"621E12%02X",i);
+        assert(box.parse("221E12",response,200));
+        assert(box.data.current_gear(210)==Gear(unsigned(Gear::d1)+i-1));
+    }
+    for(auto bad:{"NO DATA","621E1200","621E1209","621E120","621E1F01","621E1201\r621E1202"}){
+        assert(!box.parse("221E12",bad,250));
+        assert(box.data.current_gear(251)==Gear::unknown);
+    }
     Decoder d;
     d.data.online=true;
+    assert(!d.parse("010C","41 0C FF FC",10));
+    assert(!d.parse("010C0D","410CFFFC0D00",20));
+    assert(std::isnan(d.data.get(Rpm,30)));
+    assert(d.parse("010C","410CFFFC\r410C0AA0",40) && d.data.get(Rpm,40)==680);
     assert(!d.parse("010D","NO DATA\r>",50));
     assert(!d.parse("010C","410C40\r",60));
     assert(!d.parse("010D","410C4072",70));
@@ -79,7 +139,13 @@ int main(){
     assert(d.parse("0101","410182000000",4000) && d.data.value[Codes]==2);
     assert(!d.parse("0101","4101FF",4000));
     assert(d.parse("012F","412FCC",4000) && d.data.value[Fuel]==80);
-    assert(d.parse("015C","415C8A",4000) && d.data.value[Oil]==98);
+    Vin vin;
+    assert(vin.decode("0902\r014\r0: 49 02 01 31 4D 38\r1: 47 44 4D 39 41 58 4B\r2: 50 30 34 32 37 38 38\r>"));
+    assert(!strcmp(vin.text,"1M8GDM9AXKP042788"));
+    assert(vin.decode("490201314D3847444D3941584B50303432373838"));
+    assert(!vin.decode("NO DATA"));
+    assert(!vin.decode("0: 49 02 01 31 4D 38\r2: 50 30 34 32 37 38 38"));
+    assert(!vin.decode("490201314D3847444D3941584B50303432373849"));
     assert(d.parse("010B","410B9C",4000));
     assert(d.parse("0133","413365",4000));
     assert(d.data.value[Map]-d.data.value[Baro]==55);

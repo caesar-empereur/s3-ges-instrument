@@ -2,7 +2,7 @@
 #include "../components/lib/speed/theme.h"
 #include "../components/lib/speed/needle.h"
 #include <cassert>
-static uint8_t assets[3750204];
+static uint8_t assets[3750204+12*dashboard::gearBytes];
 static uint16_t frame[480*480];
 static uint16_t incremental[480*480];
 static bool damaged[480*480];
@@ -11,6 +11,11 @@ static void mark(int x,int y,int right,int bottom){
     for(int j=y;j<=bottom;j++)for(int i=x;i<=right;i++) damaged[j*480+i]=true;
 }
 int main(){
+    assert(dashboard::vin_tap(80,400,0,0,0));
+    assert(dashboard::vin_tap(80,80,2,3,320));
+    assert(!dashboard::vin_tap(80,400,0,-45,0));
+    assert(!dashboard::vin_tap(80,400,0,0,480));
+    assert(!dashboard::vin_tap(240,400,0,0,0));
     dashboard::Needle needle;
     assert(needle.update(0,100,100)==0);
     assert(needle.update(300,140,140)==0 && needle.duration==50);
@@ -29,7 +34,7 @@ int main(){
     assert(src && fread(assets,1,sizeof assets,src)==sizeof assets);
     assert(fgetc(src)==EOF);
     fclose(src);
-    assert(dashboard::captions(assets)+7*dashboard::captionBytes==assets+sizeof assets);
+    assert(dashboard::captions(assets)+7*dashboard::captionBytes+12*dashboard::gearBytes==assets+sizeof assets);
     const auto *digits=assets+dashboard::bytes*7;
     for(int glyph=0;glyph<11;glyph++) for(int y=0;y<160;y++) for(int x=0;x<96;x++){
         if(digits[(glyph*160+y)*96+x]>>3)
@@ -96,7 +101,7 @@ int main(){
         road.theme=theme;
         dashboard::render(frame,assets,road);
         // The sky just above KM/H should be dim; keep the horizon bright.
-        auto sky=frame[250*480+160], glow=frame[338*480+160];
+        auto sky=frame[230*480+160], glow=frame[292*480+160];
         for(int x:{72,408}){
             auto bg=frame[438*480+x];
             assert((bg>>11)<=6 && ((bg>>5)&63)<=12 && (bg&31)<=6);
@@ -111,7 +116,9 @@ int main(){
     }
     obd::Sample s;
     s.online=true;
-    float v[]={129,4124,92,14.6,80,98,7.6,1,156,101,0};
+    s.gear=obd::Gear::d6;
+    s.gear_at=100;
+    float v[]={129,4124,92,14.6,80,7.6,1,156,101,0};
     for(int i=0;i<obd::Count;i++){ s.value[i]=v[i];s.stamp[i]=100; }
     s.driving=4530000; s.trip=123.45; s.bootTrip=234.56; s.accel=8.3; s.brake=4.2;
     auto out=fopen("build/dashboard/preview.raw","wb");
@@ -119,6 +126,7 @@ int main(){
     for(int k=0;k<7;k++){
         auto f=dashboard::compose(k<3?0:k==3?3:4,194,s,200,1735721700);
         f.theme=k<3?k:k==3?0:k-4;
+        assert(f.gear==obd::Gear::d6);
         dashboard::render(frame,assets,f);
         fwrite(frame,1,sizeof frame,out);
     }
@@ -215,6 +223,8 @@ int main(){
         dashboard::render(incremental,assets,prior); memcpy(frame,incremental,sizeof frame);
         for(int theme:{0,1,2,0}) for(int tick:{0,1,7,44,45,180,359,360,449,450,462,463,464,540,719,720,735,840,900,925,926,927,1079,1080,540,14,0,-1}){
             s.value[obd::Rpm]=tick*7000.f/1080;
+            s.gear=obd::Gear(abs(tick)%12);
+            s.gear_at=100;
             float speed=tick*float(page<3?240<<page:240)/1080;
             auto f=dashboard::compose(page,speed,tick<0?obd::Sample{}:s,200,0);
             if(page==4) f.road=(tick+1)%256;

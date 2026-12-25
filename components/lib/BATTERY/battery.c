@@ -8,6 +8,7 @@ static i2c_master_dev_handle_t pmu;
 static battery_status_t status;
 static battery_policy_t policy;
 static bool ready;
+static bool charge_verified;
 
 static bool read_pmu(uint8_t reg, uint8_t *data, size_t n)
 {
@@ -26,11 +27,27 @@ static bool set_bits(uint8_t reg, uint8_t mask)
 static bool enable_measurement(void)
 {
     uint8_t id;
-    // AXP2101 only. Preserve charge settings, rail voltages and PWRON timing.
+    // Verify the PMIC before any writes.
     return read_pmu(0x03, &id, 1) && id == 0x4a &&
            set_bits(0x68, 0x01) && // battery detection
            set_bits(0x30, 0x01) && // VBAT ADC
            set_bits(0x18, 0x08);   // fuel gauge
+}
+
+static bool configure_charge_current(void)
+{
+    // AXP2101 REG62[4:0] = 12 for 600 mA (1C on the 600 mAh cell).
+    // Preserve reserved bits and leave input, termination and thermal limits alone.
+    const uint8_t mask = 0x1f, target = 0x0c;
+    uint8_t cmd[2] = {0x62, 0};
+    if(!read_pmu(cmd[0], &cmd[1], 1)) return false;
+    if((cmd[1] & mask) != target) {
+        cmd[1] = (cmd[1] & ~mask) | target;
+        if(i2c_master_transmit(pmu, cmd, sizeof(cmd), 30) != ESP_OK ||
+           !read_pmu(cmd[0], &cmd[1], 1) || (cmd[1] & mask) != target) return false;
+    }
+    ESP_LOGI("battery", "AXP2101 REG62=0x%02x, CC target 600 mA", cmd[1]);
+    return true;
 }
 
 bool battery_init(void)
@@ -49,6 +66,12 @@ static battery_status_t sample_pmu(void)
     uint8_t flags[2], mv[2], pct;
     if(!ready) ready = enable_measurement();
     if(!ready || !read_pmu(0, flags, 2)) return s;
+    // Recheck on battery or USB insertion. A failed write must not block monitoring.
+    if(!(flags[0] & 8)) charge_verified = false;
+    else if(!charge_verified || ((flags[0] & 0x20) && !status.external_power_present)) {
+        charge_verified = configure_charge_current();
+        if(!charge_verified) ESP_LOGW("battery", "Could not verify charge current, will retry");
+    }
     s.external_power_known = true;
     // Even a current-limited VBUS should inhibit software power-off.
     s.external_power_present = (flags[0] & 0x20) != 0;

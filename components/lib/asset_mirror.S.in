@@ -1,0 +1,10 @@
+.section .rodata.asset_mirror,"a",@progbits
+.balign 4
+.ascii "S3GES_MIRROR_V1:"
+.global mirror_dash
+mirror_dash:
+.incbin "@pack_dir@/fs/dash.rle"
+.balign 4
+.global mirror_voices
+mirror_voices:
+.incbin "@pack_dir@/fs/voices.bin"

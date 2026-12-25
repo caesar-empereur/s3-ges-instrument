@@ -6,18 +6,71 @@
 #include <cstdlib>
 
 namespace obd {
-enum Metric { Speed, Rpm, Coolant, Volts, Fuel, Oil, Rate, Lambda, Map, Baro, Codes, Count };
+enum Metric { Speed, Rpm, Coolant, Volts, Fuel, Rate, Lambda, Map, Baro, Codes, Count };
+// Order matches the gear tiles at the end of dash.bin.
+enum class Gear : uint8_t { unknown, park, reverse, neutral, d1, d2, d3, d4, d5, d6, d7, d8 };
+inline Gear gear_code(unsigned code){
+    if(code>=1 && code<=8) return Gear(unsigned(Gear::d1)+code-1);
+    if(code==0x46) return Gear::park;
+    if(code==0x3c) return Gear::reverse;
+    if(code==0x32) return Gear::neutral;
+    return Gear::unknown;
+}
 struct Sample {
     float value[Count]{};
     uint32_t stamp[Count]{};
     float trip=0, bootTrip=0, accel=NAN, brake=NAN;
     uint32_t driving=0, received=0;
     bool online=false;
+    Gear gear=Gear::unknown;
+    uint32_t gear_at=0;
+    Gear current_gear(uint32_t now) const {
+        return online && now-gear_at<=1500 ? gear : Gear::unknown;
+    }
     float get(Metric i,uint32_t now) const {
         return online && stamp[i] && now-stamp[i] <= (i<=Rpm ? 3500u : 30000u) ? value[i] : NAN;
     }
 };
 Sample snapshot();
+
+struct Vin {
+    enum Status { offline, waiting, reading, ready, failed } status=offline;
+    char text[18]{};
+    // ELM auto-format: optional echo/length, then 0: 49 02 01 ... / 1: ... / 2: ...
+    bool decode(const char *reply){
+        char hex[41]{};
+        size_t size=0;
+        int part=0;
+        for(const char *p=reply;*p;){
+            if(*p==' ' || *p=='\r' || *p=='\n' || *p=='>'){ ++p; continue; }
+            if(p[1]==':'){
+                if(part>2 || *p!='0'+part || size!=(part==0?0u:part==1?12u:26u)) return false;
+                ++part;
+                p+=2;
+            }
+            size_t start=size;
+            while(*p && *p!='\r' && *p!='\n' && *p!='>'){
+                char c=*p++;
+                if(c==' ') continue;
+                if(size==40 || !strchr("0123456789ABCDEF",c)) return false;
+                hex[size++]=c;
+            }
+            if(!start && !part && ((size==4 && !memcmp(hex,"0902",4)) ||
+                                   (size==3 && !memcmp(hex,"014",3)))) size=0;
+        }
+        if(size!=40 || (part && part!=3) || memcmp(hex,"490201",6)) return false;
+        char result[18]{};
+        for(int i=0;i<17;i++){
+            unsigned ch;
+            if(sscanf(hex+6+i*2,"%2x",&ch)!=1 || !ch ||
+               !strchr("0123456789ABCDEFGHJKLMNPRSTUVWXYZ",ch)) return false;
+            result[i]=char(ch);
+        }
+        memcpy(text,result,sizeof text);
+        return true;
+    }
+};
+Vin vehicle_vin(bool request);
 
 // Only commit complete, matching Mode 01 lines. ELM echoes and prompts may
 // arrive in different BLE notifications, or several ECUs may reply together.
@@ -43,6 +96,32 @@ struct Decoder {
         if(braking && v==0){ data.brake=(now-braking)/1000.f; braking=0; }
     }
     bool parse(const char *cmd,const char *reply,uint32_t now){
+        if(!strcmp(cmd,"221E12")){
+            data.gear=Gear::unknown;
+            Gear value=Gear::unknown;
+            for(const char *p=reply;*p;){
+                char line[9]{};
+                size_t n=0;
+                while(*p && *p!='\r' && *p!='\n' && *p!='>'){
+                    if(*p!=' '){
+                        if(n==8) return false;
+                        line[n++]=*p;
+                    }
+                    ++p;
+                }
+                if(*p) ++p;
+                if(!n || !strcmp(line,cmd)) continue;
+                if(n!=8 || strncmp(line,"621E12",6) || strspn(line,"0123456789ABCDEF")!=8) return false;
+                Gear next=gear_code(strtoul(line+6,nullptr,16));
+                if(next==Gear::unknown || (value!=Gear::unknown && next!=value)) return false;
+                value=next;
+            }
+            if(value==Gear::unknown) return false;
+            data.gear=value;
+            data.gear_at=now;
+            ++data.received;
+            return true;
+        }
         // One CAN payload: 41 0C rpmHi rpmLo 0D speed. Do not publish
         // a partial pair or mix fields from different responding ECUs.
         if(!strcmp(cmd,"010C0D") || !strcmp(cmd,"010C0D1")){
@@ -66,7 +145,8 @@ struct Decoder {
                     return false;
                 found=true;
             }
-            if(!found) return false;
+            // This XEL can report FF FC with the powertrain asleep.
+            if(!found || rpm>=0xfffc) return false;
             speed(kmh,now);
             data.value[Speed]=kmh;
             data.value[Rpm]=rpm/4.f;
@@ -98,10 +178,11 @@ struct Decoder {
                 unsigned ab=256*a+b;
                 switch(pid){
                     case 0x0D:m=Speed;v=a;speed(v,now);break;
-                    case 0x0C:m=Rpm;v=ab/4.f;break;
+                    case 0x0C:
+                        if(ab>=0xfffc) continue;
+                        m=Rpm;v=ab/4.f;break;
                     case 0x05:m=Coolant;v=(int)a-40;break;
                     case 0x2F:m=Fuel;v=a*100.f/255;break;
-                    case 0x5C:m=Oil;v=(int)a-40;break;
                     case 0x5E:m=Rate;v=ab*.05f;break;
                     case 0x44:m=Lambda;v=ab/32768.f;break;
                     case 0x0B:m=Map;v=a;break;

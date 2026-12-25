@@ -1,4 +1,4 @@
-"""Build instrument SPIFFS files and matching firmware checksums."""
+"""Build instrument raw resources and matching firmware checksums."""
 from itertools import groupby
 from pathlib import Path
 import struct
@@ -10,11 +10,11 @@ FRAME = 480 * 480 * 2
 
 
 def pack(dash):
-    # Seven RGB565 backgrounds, then the original glyphs, points and captions.
+    # Seven RGB565 backgrounds, then the original glyphs, points, captions and gear tiles.
     tail = dash[7 * FRAME:]
     table = 11 * 96 * 160 + 13 * 30 * 48
     length = struct.unpack_from("<I", tail, table + 1080 * 4)[0]
-    if table + 1081 * 4 + ((length + 3) & ~3) + 7 * 152 * 64 * 2 != len(tail):
+    if table + 1081 * 4 + ((length + 3) & ~3) + 7 * 152 * 64 * 2 + 12 * 152 * 96 * 2 != len(tail):
         raise ValueError("unexpected dashboard layout")
     data = bytearray()
     offsets = [0]
@@ -35,6 +35,7 @@ def main(out):
     fs.mkdir(parents=True, exist_ok=True)
     dash, offsets = pack((ROOT / "speed/dash.bin").read_bytes())
     voice = (ROOT / "audio/voices.bin").read_bytes()
+    (out / "assets.bin").write_bytes(dash + voice)
     header = "#define BG_OFFSETS {" + ",".join(map(str, offsets)) + "}\n"
     for name, filename, data in [("DASH", "dash.rle", dash), ("VOICE", "voices.bin", voice)]:
         (fs / filename).write_bytes(data)

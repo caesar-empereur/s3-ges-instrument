@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "resources.h"
+#include "esp_app_desc.h"
 #include <esp_heap_caps.h>
 #include "wireless/wifi-station.h"
 #include "wireless/bluetooth.h"
@@ -29,10 +30,18 @@ static void system_up_bar_anim_cb(void * bar, int32_t value) {
 // Set to true to restore the logo animation before the progress bar.
 static constexpr bool SHOW_BRAND_SPLASH = false;
 
-void system_up_ui_lvgl(){
-    constexpr int32_t PROGRESS_MAX = 1000;
-    constexpr uint32_t PROGRESS_ANIM_DURATION_MS = 2200;
+static constexpr int32_t PROGRESS_MAX = 1000;
+static constexpr int32_t STARTUP_FIRST = 40;
+static constexpr int32_t ASSETS_DONE = 650;
+static constexpr int32_t SELF_CHECK = 740;
 
+static void startup_progress(void *bar, unsigned done, unsigned total){
+    system_up_bar_anim_cb(bar, STARTUP_FIRST + (ASSETS_DONE-STARTUP_FIRST)*done/total);
+    // Flush synchronously without dispatching touch events during setup.
+    lv_refr_now(nullptr);
+}
+
+static lv_obj_t *startup_screen(){
     lv_obj_t * system_up_screen = lv_obj_create(NULL);
     lv_obj_remove_flag(system_up_screen, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_color(system_up_screen, lv_color_black(), 0);
@@ -50,7 +59,7 @@ void system_up_ui_lvgl(){
     lv_obj_set_size(system_up_bar, lv_pct(75), lv_pct(10));
     lv_obj_align(system_up_bar, LV_ALIGN_CENTER, 0, 30);
     lv_bar_set_range(system_up_bar, 0, PROGRESS_MAX);
-    lv_bar_set_value(system_up_bar, 0, LV_ANIM_OFF);
+    lv_bar_set_value(system_up_bar, STARTUP_FIRST, LV_ANIM_OFF);
     lv_obj_set_style_radius(system_up_bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_set_style_radius(system_up_bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
     lv_obj_set_style_border_width(system_up_bar, 0, LV_PART_MAIN);
@@ -63,12 +72,21 @@ void system_up_ui_lvgl(){
     lv_screen_load(system_up_screen);
     if (SHOW_BRAND_SPLASH) brand_splash_delete();
     lv_refr_now(NULL);
+    return system_up_bar;
+}
+
+static void system_up_ui_lvgl(lv_obj_t *system_up_bar = startup_screen()){
+    // Keep the IMU settling and spoken self-check window after the asset read.
+    constexpr uint32_t PROGRESS_ANIM_DURATION_MS = 2200;
+    lv_bar_set_value(system_up_bar, SELF_CHECK, LV_ANIM_OFF);
+    lv_screen_load(lv_obj_get_screen(system_up_bar));
+    lv_refr_now(nullptr);
     delay(80);
 
     lv_anim_t progress_anim;
     lv_anim_init(&progress_anim);
     lv_anim_set_var(&progress_anim, system_up_bar);
-    lv_anim_set_values(&progress_anim, 0, PROGRESS_MAX);
+    lv_anim_set_values(&progress_anim, SELF_CHECK, PROGRESS_MAX);
     lv_anim_set_duration(&progress_anim, PROGRESS_ANIM_DURATION_MS);
     lv_anim_set_path_cb(&progress_anim, lv_anim_path_linear);
     lv_anim_set_exec_cb(&progress_anim, system_up_bar_anim_cb);
@@ -99,7 +117,13 @@ void setup() {
     heap_caps_malloc_extmem_enable(0);
     config_save_init();
     lvgl_display_init();
-    resources_init();
+    i18n_init((i18n_language_t)config_save_get(CONFIG_SAVE_LANGUAGE));
+    if (SHOW_BRAND_SPLASH) brand_splash_show();
+    lv_obj_t *boot_bar = startup_screen();
+    ESP_LOGI("boot_ui","first frame displayed, loading resources");
+    resources_init(startup_progress, boot_bar);
+    lv_bar_set_value(boot_bar, ASSETS_DONE, LV_ANIM_OFF);
+    lv_refr_now(nullptr);
     // Reserve both large contiguous canvases before menus and map tiles
     // fragment PSRAM. Neither getter switches the active screen.
     speed_ui_get_canvas();
@@ -113,8 +137,8 @@ void setup() {
 #if APP_BEEPER_ENABLED
     if(config_save_get(CONFIG_SAVE_START_SOUND)) beeper_system(VOICE_START);
 #endif
-    if (SHOW_BRAND_SPLASH) brand_splash_show();
-    system_up_ui_lvgl();
+    system_up_ui_lvgl(boot_bar);
+    ESP_LOGI("boot_ui","self-check finished");
     show_gesture();
     button_init();
     // GPS uses the board RX/TX pads independently of native USB.
@@ -122,6 +146,11 @@ void setup() {
     track_recorder_init();
     wifi_station_restore();
     ble_restore();
+    char build_id[17];
+    esp_app_get_elf_sha256(build_id, sizeof build_id);
+    ESP_LOGI("update", "S3GES_READY %s %s", build_id,
+             !resource_atlas() || !resource_voices() ? "ERROR" :
+             "ASSETS");
 }
 // The physical key remains under AXP2101 control. Releasing it before
 // hardware power-off cancels the preview without a software shutdown.

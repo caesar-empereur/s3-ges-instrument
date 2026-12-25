@@ -12,11 +12,15 @@ struct Frame {
     int road=0;
     char field[9][16]{};
     unsigned alarm=0;
+    obd::Gear gear=obd::Gear::unknown;
     bool operator==(const Frame &b)const{
-        return index==b.index && needle==b.needle && theme==b.theme && road==b.road && alarm==b.alarm &&
+        return gear==b.gear && index==b.index && needle==b.needle && theme==b.theme && road==b.road && alarm==b.alarm &&
             !memcmp(field,b.field,sizeof field);
     }
 };
+inline bool vin_tap(int x,int y,int dx,int dy,int scroll){
+    return abs(dx)<=20 && abs(dy)<=20 && x>=4 && x<156 && y+scroll>=324 && y+scroll<476;
+}
 inline Frame compose(int index,float speed,const obd::Sample &s,uint32_t now,time_t utc,
                      int speed_limit=120,int rpm_limit=3000){
     using namespace obd;
@@ -35,6 +39,7 @@ inline Frame compose(int index,float speed,const obd::Sample &s,uint32_t now,tim
         float main=tach?rpm:speed;
         put(0,speed);
         put(1,display_rpm);
+        f.gear=s.current_gear(now);
         if(index==4){
             put(2,temp);put(3,volts,1);put(4,value(Fuel));
         }else if(std::isfinite(main)){
@@ -52,7 +57,7 @@ inline Frame compose(int index,float speed,const obd::Sample &s,uint32_t now,tim
             snprintf(f.field[4],16,"%02u:%02u:%02u",seconds/3600,seconds/60%60,seconds%60);
         }else strcpy(f.field[4],"--");
         put(5,s.stamp[Speed]?s.trip:NAN,2);
-        put(6,value(Oil));put(7,value(Lambda)*14.7f,1);
+        put(7,value(Lambda)*14.7f,1);
         put(8,s.stamp[Speed]?s.bootTrip:NAN,2);
     }else{
         put(0,s.accel,1);put(1,s.brake,1);put(2,value(Map)-value(Baro));
@@ -71,6 +76,9 @@ using Damage=void(*)(int,int,int,int);
 constexpr unsigned zones[]={CYAN,0xffe600,RED};
 constexpr size_t bytes=480*480*2;
 constexpr size_t masks=11*96*160+13*30*48;
+constexpr int gearWidth=152, gearHeight=96;
+constexpr int gearX=(480-gearWidth)/2, gearY=480-gearHeight-8;
+constexpr size_t gearBytes=gearWidth*gearHeight*2;
 constexpr size_t captionBytes=152*64*2;
 inline const uint8_t *atlas_captions(const uint8_t *assets){
     const uint8_t *table=assets+masks;
@@ -184,10 +192,20 @@ inline void render_layers(uint16_t *out,const uint16_t *base,const uint8_t *asse
             }
         }
     };
+    if(f.index<=4 && (!prev || f.gear!=prev->gear)){
+        auto tile=atlas_captions(assets)+7*captionBytes+unsigned(f.gear)*gearBytes;
+        restore(gearX,gearY,gearWidth,gearHeight);
+        for(int row=0;row<gearHeight;row++){
+            auto src=reinterpret_cast<const uint16_t*>(tile)+row*gearWidth;
+            auto dst=out+(gearY+row)*480+gearX;
+            // All tiles share the same rounded outline. Preserve the themed corners.
+            for(int j=0;j<gearWidth;j++) if(src[j]) dst[j]=src[j];
+        }
+    }
     if(f.index<=3){
         bool solid=f.theme==2;
-        number(240,221,142,256,0);
-        number(240,405,f.index==3?76:58,200,1,ORANGE);
+        number(240,216,130,246,0);
+        number(240,327,48,148,1,ORANGE);
         const int old=prev?prev->needle:-1;
         if(old==f.needle) return;
         // The atlas stores each pixel's address once in clockwise order.
@@ -280,14 +298,16 @@ inline void render_layers(uint16_t *out,const uint16_t *base,const uint8_t *asse
         constexpr int centers[]={72,350,72,408};
         for(int i=0;i<4;i++)number(centers[i],i<2?76:438,41,136,i+1);
         if(!prev || prev->road!=f.road){
-            restore(187,348,106,132);
-            for(int y=0;y<132;y++){
+            // Stop the animated road layer at the top edge of the gear badge.
+            constexpr int top=302, depth=gearY-top;
+            restore(187,top,106,depth);
+            for(int y=0;y<depth;y++){
                 // Perspective projection increases spacing near the driver.
-                int phase=(y*1344/(y+42)-f.road+256)%256;
+                int phase=(y*1024/(y+40)-f.road+256)%256;
                 if(phase>=130) continue;
-                int d=10+38*y/132,half=1+y/60;
+                int d=10+22*y/depth,half=1+y/40;
                 for(int sign:{-1,1}){
-                    int p=(348+y)*480+240+sign*d;
+                    int p=(top+y)*480+240+sign*d;
                     for(int i=-half;i<=half;i++) out[p+i]=color(0xffecd0);
                 }
             }

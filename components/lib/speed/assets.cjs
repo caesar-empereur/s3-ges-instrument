@@ -39,47 +39,47 @@ for(let max of [240,480,960,7000]){
   let offset=i==0?5:i==n*5?-7:0
   if(major)text(String(rpm?i/5:i*max/(5*n)),240+181*Math.cos(rad+offset*.0174533),240+181*Math.sin(rad+offset*.0174533),rpm?36:26)
  }
- text(rpm?'RPM  ×  1000':'SPEED',240,133,19,rpm?amber:'#cdd1d5')
- text('KM/H',240,323,25,white)
- line(164,365,316,365,'#394451',1)
- text('RPM',240,rpm?454:445,17,muted)
+ if(rpm)text('RPM × 1000',240,130,22,amber)
+ text('KM/H',240,282,24,white)
+ text('RPM',240,359,17,muted)
  save()
 }
-const heat=g.createRadialGradient(240,347,1,240,347,358)
+const horizon=300,depth=480-horizon
+const heat=g.createRadialGradient(240,horizon+1,1,240,horizon+1,358)
 heat.addColorStop(0,'#ffb300');heat.addColorStop(.36,'#a65300');heat.addColorStop(.65,'#522600');heat.addColorStop(1,'#190d01')
 // Keep the glow close to the horizon and out of the speed/unit field.
 g.save()
-g.translate(0,346);g.scale(1,.22);g.translate(0,-346)
-rect(0,346-346/.22,480,346/.22,heat)
+g.translate(0,horizon);g.scale(1,.16);g.translate(0,-horizon)
+rect(0,horizon-horizon/.16,480,horizon/.16,heat)
 g.restore()
-rect(0,346,480,134,heat)
+rect(0,horizon,480,depth,heat)
 // Shade the lower readouts before drawing text, lane edges and markings.
-const shade=g.createLinearGradient(0,346,0,460)
+const shade=g.createLinearGradient(0,horizon,0,460)
 shade.addColorStop(0,'#10090100')
 shade.addColorStop(.45,'#10090191')
 shade.addColorStop(1,'#100901cc')
-rect(0,346,480,134,shade)
+rect(0,horizon,480,depth,shade)
 for(let i=0;i<4;i++){
  const x=[72,350,72,408][i],y=i<2?34:397
  text(['RPM','水温 °C','电压 V','油量 %'][i],x,y,18,'#ffca54','CN')
 }
-text('KM/H',240,270,24,'#fff1be')
-let sky=g.createLinearGradient(0,326,0,346)
+text('KM/H',240,251,24,'#fff1be')
+let sky=g.createLinearGradient(0,horizon-20,0,horizon)
 sky.addColorStop(0,'#ffab0000');sky.addColorStop(1,'#ffbc00d0')
-rect(0,326,480,20,sky)
+rect(0,horizon-20,480,20,sky)
 function polygon(path,color){g.fillStyle=color;g.fill(new Path2D(path))}
-polygon('M211 346 L269 346 L365 480 L115 480Z','#301c05')
+polygon(`M211 ${horizon} L269 ${horizon} L365 480 L115 480Z`,'#301c05')
 for(let i=0;i<7;i++){
- const y=346+Math.pow(i/7,2)*134,d=29+.716*(y-346)
+ const y=horizon+Math.pow(i/7,2)*depth,d=29+96*(y-horizon)/depth
  line(240-d,y,240+d,y,'#684009',1)
 }
 for(let side of [-1,1]){
- for(let k=0;k<2;k++)line(240+side*(29+k*6),346,240+side*(125+k*11),480,k?'#ff9800':'#ffe071',k?2:5)
+ for(let k=0;k<2;k++)line(240+side*(29+k*6),horizon,240+side*(125+k*11),480,k?'#ff9800':'#ffe071',k?2:5)
 }
-line(0,346,480,346,'#ffbb56',2)
+line(0,horizon,480,horizon,'#ffbb56',2)
 save()
-const labels=['时钟','水温','电压','油耗','行驶时间','行驶里程 A','机油温度','空燃比例','行驶里程 B','加速测试','刹车测试','涡轮压力','全车数据流','故障清除','超速报警','低压报警','水温报警','转速报警']
-const units=['北京时间','°C','V','L/h','时 : 分 : 秒','km','°C','目标 AFR','km','0-100 km/h · s','100-0 km/h · s','kPa','PID · 有效项','故障码 · 只读','km/h','V','°C','RPM']
+const labels=['时钟','水温','电压','油耗','行驶时间','行驶里程 A','车辆 VIN 码','空燃比例','行驶里程 B','加速测试','刹车测试','涡轮压力','全车数据流','故障清除','超速报警','低压报警','水温报警','转速报警']
+const units=['北京时间','°C','V','L/h','时 : 分 : 秒','km','','目标 AFR','km','0-100 km/h · s','100-0 km/h · s','kPa','PID · 有效项','故障码 · 只读','km/h','V','°C','RPM']
 const colors=['6955bd','d34537','208962','b87917','00877d','39784e','bc5e1c','884aa6','39784e','db6720','cd3346','008779','8055bf','907043','cf3a2f','c67d16','d63d38','d42e50']
 const shapes=[
  'M0 -11V0H9',
@@ -88,7 +88,7 @@ const shapes=[
  'M-12 13V-13H4V13M-15 13H7M-11 -3H4M4 0Q9 0 9 5V9Q14 13 14 7V-6L10 -10',
  'M-13 2A13 13 0 0 1 13 2M0 -7V1H-6M-15 9H15L10 4M15 9L10 14',
  'M-14 9H14L9 4M14 9L9 14',
- 'M-16 -3L-10 1V9H5L12 -3L16 -2M-12 -4H5L12 -3M-5 -4V-9M-9 -9H-1M4 -8V-16M4 -13H9M15 4V7',
+ 'M-15 -10H15V10H-15ZM-10 -5V5M-5 -5V5M-1 -5V5M6 -5V5M10 -5V5',
  'M-14 -9H-3V9H-14ZM-16 11H0M-14 -2H-3M3 -6Q6 -10 10 -6T17 -6M3 1Q6 -3 10 1T17 1M3 8Q6 4 10 8T17 8',
  5,'M-14 9A16 16 0 0 1 12 -10M-2 4L9 -7M-12 0H-9M-7 -8L-5 -5M1 -12V-9',
  'M-2 -5A5 5 0 1 0 -2 5A5 5 0 1 0 -2 -5M-1 -14A14 14 0 1 0 12 4M2 -14Q13 -12 14 0H7Q5 -5 2 -6Z',
@@ -110,6 +110,12 @@ for(let i=0;i<18;i++){
  if(i==14||i==17)text(i==14?'KM/H':'RPM',0,9,11)
  g.restore()
  text(labels[i],x,y-9,19,'#d3dee8','CN')
+ if(i===6){
+  rect(x-58,y+12,116,46,'#263849',14)
+  text('点击查看',x-7,y+34,19,cyan,'CN')
+  g.strokeStyle=cyan;g.lineWidth=2
+  g.stroke(new Path2D('M'+(x+38)+' '+(y+28)+'l6 6 -6 6'))
+ }
  text(units[i],x,y+54,15,muted,'CN')
  if(i%9===8)save()
 }
@@ -157,5 +163,16 @@ for(const [title,num] of [['金黄双环',1],['青色双环',1],['三色双环',
  text(title,76,19,23,white,'CN')
  text(num+' / 3   点按确认',76,48,15,'#b4c3d5','CN')
  save(152,64)
+}
+// Pre-render the gear indicators so gear changes only require a small RGB565 blit.
+for(const label of ['--','P','R','N','D1','D2','D3','D4','D5','D6','D7','D8']){
+ const ink=label=='--'?muted:label=='R'?'#ff715b':label=='N'?'#64f7a3':label=='P'?'#72cdff':cyan
+ rect(0,0,152,96,'#000000')
+ rect(1,1,150,94,ink,23)
+ rect(4,4,144,88,'#081522',20)
+ g.font='94px Bold'
+ const m=g.measureText(label)
+ text(label,76,48+(m.actualBoundingBoxAscent-m.actualBoundingBoxDescent)/2,94,ink)
+ save(152,96)
 }
 fs.writeFileSync(__dirname+'/dash.bin',Buffer.concat(blocks))

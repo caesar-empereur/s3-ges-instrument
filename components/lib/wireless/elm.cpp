@@ -11,6 +11,21 @@
 namespace {
 portMUX_TYPE lock=portMUX_INITIALIZER_UNLOCKED;
 obd::Sample published;
+obd::Vin vin;
+bool takeVinRequest(){
+    portENTER_CRITICAL(&lock);
+    bool take=vin.status==obd::Vin::waiting;
+    if(take) vin.status=obd::Vin::reading;
+    portEXIT_CRITICAL(&lock);
+    return take;
+}
+void finishVin(const char *reply){
+    obd::Vin result;
+    result.status=reply && result.decode(reply)?obd::Vin::ready:obd::Vin::failed;
+    portENTER_CRITICAL(&lock);
+    vin=result;
+    portEXIT_CRITICAL(&lock);
+}
 obd::Decoder decoder;
 uint16_t conn=BLE_HS_CONN_HANDLE_NONE,rx,tx;
 ble_npl_callout timer;
@@ -38,6 +53,16 @@ void publish(){
 void schedule(unsigned ms){
     ble_npl_callout_reset(&timer,pdMS_TO_TICKS(ms));
 }
+void logGearMiss(const char *reply){
+    char line[81]{};
+    for(size_t i=0;reply[i] && i<sizeof(line)-1;++i){
+        const char c=reply[i];
+        line[i]=(c=='\r' || c=='\n')?'|':(c>=32 && c<=126?c:'?');
+    }
+    ESP_LOGW("OBD","221E12 miss=%u cooldown=%u ms speed=%.0f rpm=%.0f reply=[%s]",
+             plan.gearMisses,unsigned(plan.gearRetryMs()),decoder.data.value[obd::Speed],
+             decoder.data.value[obd::Rpm],line);
+}
 // All transactions run on NimBLE's event queue. Never issue a second
 // command until the previous ELM prompt, except for timeout recovery.
 void poll(ble_npl_event *){
@@ -46,11 +71,18 @@ void poll(ble_npl_event *){
     if(pending){
         ESP_LOGW("OBD","%s timeout",pending);
         logReply(pending,"[TIMEOUT]",false,now);
-        if(strcmp(pending,"ATI")) plan.complete(pending,false,nullptr,now);
+        if(!strcmp(pending,"221E12")){
+            decoder.data.gear=obd::Gear::unknown;
+            publish();
+        }
+        if(!strcmp(pending,"0902")) finishVin(nullptr);
+        else if(strcmp(pending,"ATI")) plan.complete(pending,false,nullptr,now);
+        if(!strcmp(pending,"221E12")) logGearMiss("[TIMEOUT]");
     }
     // Identify the adapter once without advancing the ECU polling sequence.
     if(step==1) pending="ATI";
     else if(queryProtocol){pending="ATDP";queryProtocol=false;}
+    else if(step>=2 && takeVinRequest()) pending="0902";
     else pending=plan.next(now);
     ++step;
     char cmd[10];
@@ -83,6 +115,14 @@ int found(uint16_t c,const ble_gatt_error *err,const ble_gatt_chr *ch,void *){
     return 0;
 }
 }
+obd::Vin obd::vehicle_vin(bool request){
+    portENTER_CRITICAL(&lock);
+    if(request && published.online && vin.status!=Vin::reading)
+        vin={Vin::waiting};
+    auto copy=vin;
+    portEXIT_CRITICAL(&lock);
+    return copy;
+}
 obd::Sample obd::snapshot(){
     portENTER_CRITICAL(&lock);
     auto copy=published;
@@ -102,6 +142,7 @@ void elm_start(uint16_t c,const char *name){
     }
     conn=c;
     portENTER_CRITICAL(&lock);
+    vin={};
     trace.connect(name,esp_timer_get_time()/1000);
     portEXIT_CRITICAL(&lock);
     queryProtocol=false;
@@ -120,6 +161,8 @@ void elm_stop(){
     conn=BLE_HS_CONN_HANDLE_NONE;
     portENTER_CRITICAL(&lock);
     trace.disconnect();
+    vin={};
+    published.online=false;
     portEXIT_CRITICAL(&lock);
     pending=nullptr;
     decoder.data.online=false;
@@ -139,14 +182,27 @@ void elm_receive(const ble_gap_event *e){
             uint32_t now=esp_timer_get_time()/1000;
             bool identify=!strcmp(pending,"ATI");
             bool protocol=!strcmp(pending,"ATDP");
-            bool ok=!identify && !protocol && decoder.parse(pending,response,now);
+            bool isVin=!strcmp(pending,"0902");
+            if(isVin) finishVin(response);
+            bool ok=!isVin && !identify && !protocol && decoder.parse(pending,response,now);
             logReply(pending,response,ok,now);
             auto previous=plan.mode;
-            if(!identify) plan.complete(pending,ok,response,now);
+            if(!identify && !isVin) plan.complete(pending,ok,response,now);
             if(identify || protocol) ESP_LOGI("OBD","%s %s",pending,response);
             if(previous!=plan.mode) ESP_LOGI("OBD","poll mode=%d after %s",int(plan.mode),pending);
-            if(ok){
+            if(!strcmp(pending,"221E12")){
+                if(!ok) logGearMiss(response);
+                static auto previousGear=obd::Gear::unknown;
+                const auto gear=decoder.data.gear;
+                if(gear!=previousGear){
+                    static constexpr const char *names[]={"--","P","R","N","D1","D2","D3","D4","D5","D6","D7","D8"};
+                    ESP_LOGI("OBD","221E12 gear=%s speed=%.0f rpm=%.0f",names[unsigned(gear)],
+                        decoder.data.value[obd::Speed],decoder.data.value[obd::Rpm]);
+                    previousGear=gear;
+                }
                 publish();
+            }else if(ok) publish();
+            if(ok){
                 if(!windowStart) windowStart=now;
                 if(decoder.data.stamp[obd::Speed]==now) ++speeds;
                 if(decoder.data.stamp[obd::Rpm]==now) ++rpms;
@@ -166,7 +222,7 @@ void elm_receive(const ble_gap_event *e){
                 queryProtocol=plan.mode==obd::PollPlan::single;
                 ble_obd_verified();
             }
-            if((step<6 || step%50==0) && !identify && !protocol) ESP_LOGI("OBD","%s valid=%d speed=%.0f rpm=%.0f samples=%lu",
+            if((step<6 || step%50==0) && !identify && !protocol && !isVin) ESP_LOGI("OBD","%s valid=%d speed=%.0f rpm=%.0f samples=%lu",
                 pending,ok,decoder.data.value[obd::Speed],decoder.data.value[obd::Rpm],(unsigned long)decoder.data.received);
             pending=nullptr;
             schedule(1);

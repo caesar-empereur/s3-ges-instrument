@@ -1,6 +1,7 @@
 #include "speed-ui.h"
 #include "dashboard.h"
 #include "needle.h"
+#include "../font/app-font.h"
 #include "../configui/config-save.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
@@ -85,12 +86,65 @@ uint16_t *pixels,*lower_pixels,*base;
 int cached_index=-1;
 lv_obj_t *lower,*scroll_mark;
 int offset,target;
+lv_obj_t *vin_overlay,*vin_label;
+bool vin_open;
+void hide_vin(){
+    if(vin_overlay) lv_obj_add_flag(vin_overlay,LV_OBJ_FLAG_HIDDEN);
+    vin_open=false;
+}
+void update_vin(bool request){
+    auto vin=obd::vehicle_vin(request);
+    const char *value=vin.status==obd::Vin::ready ? vin.text :
+                      vin.status==obd::Vin::offline ? "未连接" :
+                      vin.status==obd::Vin::failed ? "暂无数据" : "读取中...";
+    if(strcmp(lv_label_get_text(vin_label),value)){
+        lv_obj_set_style_text_font(vin_label,vin.status==obd::Vin::ready ?
+                                   &lv_font_montserrat_28 : &app_font_22,0);
+        lv_label_set_text(vin_label,value);
+    }
+}
+void show_vin(){
+    if(!vin_overlay){
+        vin_overlay=lv_obj_create(screen);
+        lv_obj_remove_style_all(vin_overlay);
+        lv_obj_set_size(vin_overlay,480,480);
+        lv_obj_remove_flag(vin_overlay,LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_color(vin_overlay,lv_color_black(),0);
+        lv_obj_set_style_bg_opa(vin_overlay,LV_OPA_70,0);
+        auto card=lv_obj_create(vin_overlay);
+        lv_obj_remove_style_all(card);
+        lv_obj_set_size(card,424,180);
+        lv_obj_center(card);
+        lv_obj_remove_flag(card,LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_radius(card,22,0);
+        lv_obj_set_style_bg_color(card,lv_color_hex(0x151d29),0);
+        lv_obj_set_style_bg_opa(card,LV_OPA_COVER,0);
+        lv_obj_set_style_border_width(card,2,0);
+        lv_obj_set_style_border_color(card,lv_color_hex(0x42627a),0);
+        auto label=[card](const char *text,int y,unsigned color){
+            auto obj=lv_label_create(card);
+            lv_obj_set_style_text_font(obj,&app_font_22,0);
+            lv_obj_set_style_text_color(obj,lv_color_hex(color),0);
+            lv_label_set_text(obj,text);
+            lv_obj_align(obj,LV_ALIGN_CENTER,0,y);
+            return obj;
+        };
+        label("车辆 VIN 码",-53,0xd3dee8);
+        vin_label=label("",0,0x00ffff);
+        label("点按关闭",54,0x97abbf);
+    }
+    update_vin(true);
+    lv_obj_move_foreground(vin_overlay);
+    lv_obj_remove_flag(vin_overlay,LV_OBJ_FLAG_HIDDEN);
+    vin_open=true;
+}
 void layout_obd(int pos){
     lv_obj_set_y(canvas,-pos);
     lv_obj_set_y(lower,480-pos);
     lv_obj_set_y(scroll_mark,22+pos*218/480);
 }
 void close_obd(){
+    hide_vin();
     if(!lower) return;
     lv_obj_delete(lower);
     lv_obj_delete(scroll_mark);
@@ -128,6 +182,10 @@ void invalidate(int x1,int y1,int x2,int y2){
 }
 }
 bool speed_theme_action(int page,Choice op){
+    if(page==11 && vin_open){
+        if(op==Choice::cancel || op==Choice::accept) hide_vin();
+        return true;
+    }
     if(op==Choice::none || !canvas || lv_screen_active()!=screen || dashboard::Themes::slot(page)<0) return false;
     if(op!=Choice::open && themes.current<0) return false;
     if(op==Choice::consume) return true;
@@ -140,6 +198,16 @@ bool speed_theme_action(int page,Choice op){
     return true;
 }
 bool speed_theme_touch(int page,int x,int y,int dx,int dy){
+    if(page==11 && canvas && lv_screen_active()==screen){
+        if(vin_open){
+            if(abs(dx)<=20 && abs(dy)<=20) hide_vin();
+            return true;
+        }
+        if((!lower || offset==target) && dashboard::vin_tap(x,y,dx,dy,lower?offset:target)){
+            show_vin();
+            return true;
+        }
+    }
     if(page==11 && abs(dy)>abs(dx) && abs(dy)>=40){
         if((dy>0 && y<=54) || (dy<0 && y>=440)) return false;
         int rows=std::clamp((abs(dy)+70)/140,1,3);
@@ -265,6 +333,7 @@ void speed_ui_draw_at(int page,float speed,int32_t x,int32_t y){
             old_lower=details;
         }
     }
+    if(vin_open) update_vin(false);
     if(!entering && frame==prior) return;
     if(entering){
         lv_obj_set_pos(canvas,x,y);

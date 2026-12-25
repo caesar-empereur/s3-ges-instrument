@@ -3,3 +3,10 @@
 /sdkconfig
 /sdkconfig.old
 *.log
+
+/build-release/
+/sdkconfig.release.local*
+/production/
+__pycache__/
+*.key
+/tools/updater/instrument.bin
