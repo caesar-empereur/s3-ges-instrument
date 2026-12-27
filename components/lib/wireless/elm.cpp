@@ -37,7 +37,16 @@ const char *pending;
 unsigned step;
 obd::PollPlan plan;
 obd::Trace trace;
-bool queryProtocol;
+void complete(const char *cmd,bool valid,const char *reply,uint32_t now){
+    plan.complete(cmd,valid,reply,now);
+    if(plan.delayMs>1){
+        portENTER_CRITICAL(&lock);
+        trace.link.protocol[0]=0;
+        trace.link.responded=false;
+        portEXIT_CRITICAL(&lock);
+        ESP_LOGW("OBD","retry auto detection in %u ms",plan.delayMs);
+    }
+}
 void logReply(const char *cmd,const char *text,bool ok,uint32_t now){
     portENTER_CRITICAL(&lock);
     trace.record(cmd,text,ok,now);
@@ -76,13 +85,12 @@ void poll(ble_npl_event *){
             publish();
         }
         if(!strcmp(pending,"0902")) finishVin(nullptr);
-        else if(strcmp(pending,"ATI")) plan.complete(pending,false,nullptr,now);
+        else complete(pending,false,nullptr,now);
         if(!strcmp(pending,"221E12")) logGearMiss("[TIMEOUT]");
+        pending=nullptr;
+        if(plan.delayMs>1){schedule(plan.delayMs);return;}
     }
-    // Identify the adapter once without advancing the ECU polling sequence.
-    if(step==1) pending="ATI";
-    else if(queryProtocol){pending="ATDP";queryProtocol=false;}
-    else if(step>=2 && takeVinRequest()) pending="0902";
+    if(plan.polling() && takeVinRequest()) pending="0902";
     else pending=plan.next(now);
     ++step;
     char cmd[10];
@@ -90,7 +98,7 @@ void poll(ble_npl_event *){
     used=0;
     int rc=ble_gattc_write_no_rsp_flat(conn,tx,cmd,len);
     if(rc) ESP_LOGW("OBD","write rc=%d",rc);
-    schedule(step==1 ? 12000 : plan.combined() && !strncmp(pending,"010C0D",6) ? 1000 : 2500);
+    schedule(plan.combined() && !strncmp(pending,"010C0D",6) ? 1000 : plan.timeout());
 }
 int subscribed(uint16_t c,const ble_gatt_error *err,ble_gatt_attr *,void *){
     if(c!=conn || err->status) return 0;
@@ -145,7 +153,6 @@ void elm_start(uint16_t c,const char *name){
     vin={};
     trace.connect(name,esp_timer_get_time()/1000);
     portEXIT_CRITICAL(&lock);
-    queryProtocol=false;
     verified=false;
     step=tx=rx=0;
     plan={};
@@ -180,15 +187,15 @@ void elm_receive(const ble_gap_event *e){
             }
             response[used]=0;
             uint32_t now=esp_timer_get_time()/1000;
-            bool identify=!strcmp(pending,"ATI");
-            bool protocol=!strcmp(pending,"ATDP");
+            bool setup=!strncmp(pending,"AT",2) && strcmp(pending,"ATRV");
             bool isVin=!strcmp(pending,"0902");
             if(isVin) finishVin(response);
-            bool ok=!isVin && !identify && !protocol && decoder.parse(pending,response,now);
+            bool ok=!isVin && !setup && decoder.parse(pending,response,now);
             logReply(pending,response,ok,now);
             auto previous=plan.mode;
-            if(!identify && !isVin) plan.complete(pending,ok,response,now);
-            if(identify || protocol) ESP_LOGI("OBD","%s %s",pending,response);
+            if(!isVin) complete(pending,ok,response,now);
+            if(setup || !strcmp(pending,"0100") || strstr(response,"CAN ERROR"))
+                ESP_LOGI("OBD","%s reply=[%s]",pending,response);
             if(previous!=plan.mode) ESP_LOGI("OBD","poll mode=%d after %s",int(plan.mode),pending);
             if(!strcmp(pending,"221E12")){
                 if(!ok) logGearMiss(response);
@@ -218,14 +225,12 @@ void elm_receive(const ble_gap_event *e){
             // ATRV alone only proves the adapter has power. Wait for ECU data.
             if(ok && !verified && pending[0]=='0' && pending[1]=='1'){
                 verified=true;
-                // The first request may have timed out before a vehicle was available.
-                queryProtocol=plan.mode==obd::PollPlan::single;
                 ble_obd_verified();
             }
-            if((step<6 || step%50==0) && !identify && !protocol && !isVin) ESP_LOGI("OBD","%s valid=%d speed=%.0f rpm=%.0f samples=%lu",
+            if((step<9 || step%50==0) && !setup && !isVin) ESP_LOGI("OBD","%s valid=%d speed=%.0f rpm=%.0f samples=%lu",
                 pending,ok,decoder.data.value[obd::Speed],decoder.data.value[obd::Rpm],(unsigned long)decoder.data.received);
             pending=nullptr;
-            schedule(1);
+            schedule(plan.delayMs);
             return;
         }
     }

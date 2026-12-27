@@ -4,7 +4,21 @@
 
 namespace obd {
 struct PollPlan {
-    enum Mode { start, protocol, probe, fast, paired, single } mode=start;
+    enum Mode { identify, closeBus, headers, automatic, search, start, protocol, probe, fast, paired, single } mode=identify;
+    unsigned errors=0, retries=0, delayMs=1;
+    bool protocolKnown=false;
+    bool polling() const {return mode==fast || mode==paired || mode==single;}
+    unsigned timeout() const {
+        if(mode==search || mode==start) return 30000;
+        return 2500;
+    }
+    void restart(){
+        unsigned count=retries<3?retries+1:3;
+        *this=PollPlan{};
+        mode=closeBus;
+        retries=count;
+        delayMs=count==1?3000:count==2?10000:30000;
+    }
     unsigned phase=0,slow=0;
     uint32_t lastAux=0,lastGear=0;
     bool gearSupported=false;
@@ -18,6 +32,11 @@ struct PollPlan {
     bool combined() const {return mode==probe || mode==fast || mode==paired;}
     const char *next(uint32_t now){
         static const char *const auxiliary[]={"0105","ATRV","012F","015E","0144","010B","0133","0101"};
+        if(mode==identify) return "ATI";
+        if(mode==closeBus) return "ATPC";
+        if(mode==headers) return "ATH0";
+        if(mode==automatic) return "ATSP0";
+        if(mode==search) return "0100";
         if(mode==protocol) return "ATDP";
         if(mode==start) return "010D";
         if(mode==probe) return "010C0D";
@@ -42,6 +61,28 @@ struct PollPlan {
         return auxiliary[slow++%(sizeof auxiliary/sizeof auxiliary[0])];
     }
     void complete(const char *cmd,bool valid,const char *reply,uint32_t now){
+        delayMs=1;
+        if(mode==identify){mode=closeBus;return;}
+        if(mode==closeBus){mode=headers;return;}
+        if(mode==headers){mode=automatic;return;}
+        if(mode==automatic){mode=search;return;}
+        // A supported-PID query starts ELM discovery. Never count it as speed.
+        if(mode==search){
+            if(!reply || strstr(reply,"CAN ERROR") || strstr(reply,"UNABLE TO CONNECT")){
+                restart();
+            }else mode=start;
+            return;
+        }
+        bool live=valid && !strncmp(cmd,"01",2);
+        if(live){
+            errors=retries=0;
+            if(!protocolKnown){mode=protocol;return;}
+        }
+        // Ignore missing optional PIDs, vendor-specific gear and voltage.
+        if(!valid && (!strcmp(cmd,"010D") || !strcmp(cmd,"010C") || !strncmp(cmd,"010C0D",6))){
+            bool busError=!reply || strstr(reply,"CAN ERROR") || strstr(reply,"UNABLE TO CONNECT");
+            if(busError && ++errors>=3){restart();return;}
+        }
         if(!strcmp(cmd,"221E12")){
             if(valid){
                 gearSupported=true;
@@ -52,9 +93,9 @@ struct PollPlan {
             }
             return;
         }
-        // A normal first request lets ELM auto-detect the vehicle protocol.
-        if(mode==start){mode=valid?protocol:single;return;}
+        if(mode==start){mode=single;return;}
         if(mode==protocol){
+            protocolKnown=true;
             mode=reply && strstr(reply,"ISO 15765-4")?probe:single;
             return;
         }

@@ -26,7 +26,77 @@ int main(){
     assert(!elm_ecu_live(&trace.link,301));
     trace.connect("new",310);
     assert(trace.link.session==2 && !trace.link.protocol[0] && !trace.history.count);
+    // Simulator D4: stale 11/500 selection, then successful auto detection.
+    Decoder bench;
+    bench.data.online=true;
+    assert(!bench.parse("010D","010D\rCAN ERROR\r\r>",1));
+    assert(bench.parse("010D","010D\r41 0D B5 \r\r>",2));
+    assert(bench.parse("010C","010C\r41 0C 1B EE \r\r>",3));
+    assert(bench.data.get(Speed,3)==181 && bench.data.get(Rpm,3)==1787.5f);
+    // D5 and D6, 29-bit CAN with headers suppressed.
+    assert(bench.parse("010C0D","010C0D\r41 0C 1B E4 0D 95 \r\r>",4));
+    assert(bench.parse("010C0D1","010C0D1\r41 0C 1B EE 0D 94 \r\r>",5));
+    assert(bench.data.get(Speed,5)==148 && bench.data.get(Rpm,5)==1787.5f);
+    // D7, D8 and D9 use single PID reads.
+    assert(bench.parse("010C","010C\r41 0C 1C 01 \r\r>",6));
+    assert(bench.data.get(Rpm,6)==1792.25f);
+    assert(bench.parse("010D","010D\r41 0D 9F \r\r>",7));
+    assert(bench.parse("010C","010C\r41 0C 1D C3 \r\r>",8));
+    assert(bench.data.get(Speed,8)==159 && bench.data.get(Rpm,8)==1904.75f);
+    assert(bench.parse("010D","010D\r41 0D A0 \r\r>",9));
+    assert(bench.parse("010C","010C\r41 0C 1D CC \r\r>",10));
+    assert(bench.data.get(Speed,10)==160 && bench.data.get(Rpm,10)==1907);
     PollPlan plan;
+    auto init=[](PollPlan &p){
+        if(p.mode==PollPlan::identify){
+            assert(!strcmp(p.next(0),"ATI"));
+            p.complete("ATI",false,"ELM327 v1.5",1);
+        }
+        for(auto cmd:{"ATPC","ATH0","ATSP0"}){
+            assert(!strcmp(p.next(2),cmd));
+            p.complete(cmd,false,"OK",3);
+        }
+        assert(!strcmp(p.next(4),"0100") && p.timeout()>=20000);
+    };
+    for(auto protocol:{"ISO 15765-4 (CAN 11/500)","AUTO, ISO 15765-4 (CAN 11/250)",
+                       "ISO 15765-4 (CAN 29/500)","ISO 15765-4 (CAN 29/250)"}){
+        PollPlan p;
+        init(p);
+        p.complete("0100",false,"SEARCHING...\r41 00 BE 3E B8 13",10);
+        assert(!strcmp(p.next(11),"010D"));
+        p.complete("010D",true,"410D32",12);
+        assert(!strcmp(p.next(13),"ATDP"));
+        p.complete("ATDP",false,protocol,14);
+        assert(p.mode==PollPlan::probe);
+        p.complete("010C0D",false,"NO DATA",15);
+        assert(p.mode==PollPlan::single);
+        for(int i=0;i<3;i++){
+            p.complete("221E12",false,"NO DATA",16);
+            p.complete("010D",false,"CAN ERROR",17);
+        }
+        assert(p.mode==PollPlan::closeBus && p.delayMs==3000);
+        init(p);
+        p.complete("0100",false,"UNABLE TO CONNECT",18);
+        assert(p.delayMs==10000);
+        init(p);
+        p.complete("0100",false,nullptr,19);
+        assert(p.delayMs==30000);
+        init(p);
+        p.complete("0100",false,"NO DATA",20);
+        p.complete("010D",false,"NO DATA",21);
+        p.complete("010C",true,"410C1234",22);
+        assert(!strcmp(p.next(23),"ATDP") && !p.retries);
+    }
+    for(auto protocol:{"AUTO, ISO 9141-2","AUTO, ISO 14230-4 (KWP 5BAUD)","AUTO, ISO 14230-4 (KWP FAST)"}){
+        PollPlan p;
+        init(p);
+        p.complete("0100",false,"SEARCHING...\r41 00 FF FF FF FF",5600);
+        p.complete("010D",true,"410D95",6000);
+        p.complete("ATDP",false,protocol,6100);
+        assert(p.mode==PollPlan::single && !strcmp(p.next(6200),"010D"));
+    }
+    init(plan);
+    plan.complete("0100",false,"4100BE3EB813",40);
     assert(!strcmp(plan.next(50),"010D"));
     plan.complete("010D",true,"410D32",100);
     assert(!strcmp(plan.next(101),"ATDP"));
@@ -57,6 +127,8 @@ int main(){
     plan.complete("010C0D",false,nullptr,800);
     assert(!strcmp(plan.next(801),"010D") && !strcmp(plan.next(802),"010C"));
     plan={};
+    init(plan);
+    plan.complete("0100",false,"4100BE3EB813",5);
     plan.complete("010D",true,"410D00",10);
     plan.complete("ATDP",false,"ISO 9141-2",30);
     assert(plan.mode==PollPlan::single);
@@ -72,6 +144,7 @@ int main(){
     for(auto mode:{PollPlan::single,PollPlan::paired,PollPlan::fast}){
         PollPlan p;
         p.mode=mode;
+        p.protocolKnown=true;
         uint32_t now=0xfffffc00u; // cross the uint32_t clock wrap
         auto waitGear=[&](){
             for(unsigned elapsed=110;elapsed<=3000;elapsed+=110){
