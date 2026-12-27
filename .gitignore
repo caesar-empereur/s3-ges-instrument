@@ -4,9 +4,12 @@
 /sdkconfig.old
 *.log
 
-/build-release/
-/sdkconfig.release.local*
-/production/
 __pycache__/
 *.key
-/tools/updater/instrument.bin
+/firmware-prod/build/
+/firmware-prod/keys/
+/firmware-prod/private/
+/firmware-prod/customer/
+/firmware-prod/updater/logs/
+/firmware-prod/updater/instrument.bin
+/firmware-prod/config/sdkconfig.release.local*

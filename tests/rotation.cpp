@@ -4,7 +4,8 @@ constexpr bool test_orientation(unsigned t) {
     constexpr imu::Vec up[]={{0,1,0},{1,0,0},{0,-1,0},{-1,0,0}};
     constexpr int axes[]={2,1,-2,-1};
     if(imu::screen_axis(2,t)!=axes[t] || imu::screen_axis(axes[t],4-t)!=2) return false;
-    auto g=imu::body(up[t],2);
+    if(imu::manual_mount(up[t],t)!=2 || imu::mounting_axis(axes[t])!=axes[t]) return false;
+    auto g=imu::body(up[t],imu::mounting_axis(0));
     imu::Filter f;
     f.align(g);
     for(int mode=0;mode<2;mode++){
@@ -27,6 +28,17 @@ constexpr bool test_orientation(unsigned t) {
 }
 static_assert(test_orientation(0) && test_orientation(1));
 static_assert(test_orientation(2) && test_orientation(3));
+static_assert(imu::manual_mount({0,0,1},3)==0 && imu::mounting_axis(127)==2);
+// COM47, upright at 270 degrees. Legacy auto-learned -X added 90 degrees.
+constexpr float roll270(int axis,bool fused) {
+    auto g=imu::body({-.957f,-.001f,.141f},axis);
+    imu::Filter f;
+    f.align(g);
+    return f.angles(g,fused,3).x;
+}
+static_assert(fabsf(roll270(-1,true)-90)<1);
+static_assert(fabsf(roll270(imu::mounting_axis(0),true))<1);
+static_assert(fabsf(roll270(imu::mounting_axis(0),false))<1);
 static_assert(screen::to_ui(479,0,1).x==0 && screen::to_ui(479,0,1).y==0);
 
 // Board held with the 90-degree menu text upright, captured on COM46.

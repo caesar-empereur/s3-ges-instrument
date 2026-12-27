@@ -15,6 +15,10 @@ struct Vec {
 // Upright hardware check: +Y up, -Z forward. Flip both horizontal axes
 // together to preserve handedness and relative heading.
 constexpr float forward_sign=-1;
+// Fixed PCB orientation. Only an explicit remount can override it.
+constexpr int mounting_axis(int manual) {
+    return manual==1 || manual==-1 || manual==-2 ? manual : 2;
+}
 constexpr int detect_up(Vec a) {
     if(fabsf(a.z)>.35f || fmaxf(fabsf(a.x),fabsf(a.y))<.90f) return 0;
     return fabsf(a.x)>fabsf(a.y) ? (a.x>0?1:-1) : (a.y>0?2:-2);
@@ -31,6 +35,9 @@ constexpr int screen_axis(int axis,unsigned turns) {
     for(unsigned i=0;i<(turns&3u);++i)
         axis=axis==2?1:axis==1?-2:axis==-2?-1:axis==-1?2:0;
     return axis;
+}
+constexpr int manual_mount(Vec a,unsigned turns) {
+    return screen_axis(detect_up(a), (4-turns)&3);
 }
 constexpr Vec screen_gravity(Vec g,unsigned turns) {
     // Roll about the screen normal. The forward axis and heading do not move.

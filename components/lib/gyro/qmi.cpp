@@ -80,10 +80,11 @@ bool attitude_zero_current(){
 
 static void sample_task(void*){
     nvs_handle_t nv;
-    int8_t axis=0;
+    int8_t saved=0;
     bool storage=nvs_open("qmi",NVS_READWRITE,&nv)==ESP_OK;
-    if(storage) nvs_get_i8(nv,"up",&axis);
-    if(abs(axis)>2) axis=0;
+    // Legacy "up" could be learned accidentally during factory flashing.
+    if(storage) nvs_get_i8(nv,"manual_up",&saved);
+    int8_t axis=imu::mounting_axis(saved);
     while(!connect()){
         ESP_LOGE("QMI","WHO_AM_I failed");
         delay(1500);
@@ -112,10 +113,7 @@ static void sample_task(void*){
             quiet=0;
             bias={};
             d.bias_ready=false;
-            if(storage){
-                nvs_erase_key(nv,"up");
-                nvs_commit(nv);
-            }
+            // Keep the previous setting until a valid manual sample replaces it.
         }
         int16_t raw[7];
         if(!read_regs(0x33,raw,sizeof raw)){
@@ -151,8 +149,10 @@ static void sample_task(void*){
                     mean_a.norm()>.85f;
                 if(d.rest_confirmed && !d.bias_ready){
                     if(!axis){
-                        axis=imu::screen_axis(imu::detect_up(mean_a), (4-turns)&3);
-                        if(axis && storage && nvs_set_i8(nv,"up",axis)==ESP_OK) nvs_commit(nv);
+                        axis=imu::manual_mount(mean_a,turns);
+                        if(axis && (!storage || nvs_set_i8(nv,"manual_up",axis)!=ESP_OK ||
+                                    nvs_commit(nv)!=ESP_OK))
+                            ESP_LOGW("QMI","Manual mounting active but not saved");
                     }
                     if(axis){
                         bias=mean_g;
@@ -172,7 +172,7 @@ static void sample_task(void*){
         ges_data_t data={};
         data.attitude_status=1;
         // Live accelerometer preview even before the stationary window completes.
-        int active_axis=axis ? axis : 2; // measured +Y up with upright text
+        int active_axis=imu::mounting_axis(axis);
         bool clipped=false;
         for(int i=1;i<=6;i++) if(abs((int)raw[i])>=32760) clipped=true;
         if(!d.bias_ready && length>.1f && !clipped){
@@ -234,8 +234,8 @@ static void sample_task(void*){
             ESP_LOGI("QMI","rotation=%u up=%d",turns*90,imu::screen_axis(active_axis,turns));
         }
         if(now>=next_log){
-            ESP_LOGI("QMI","n=%lu err=%lu acc=%.3f %.3f %.3f gyro=%.2f %.2f %.2f quiet=%d axis=%d r=%.1f p=%.1f fusion=%d",
-              (unsigned long)d.sample_count,(unsigned long)errors,a.x,a.y,a.z,g.x,g.y,g.z,quiet,axis,data.roll_f,data.pitch_f,d.fusion_enabled);
+            ESP_LOGI("QMI","n=%lu err=%lu acc=%.3f %.3f %.3f gyro=%.2f %.2f %.2f quiet=%d axis=%d rot=%u r=%.1f p=%.1f fusion=%d",
+              (unsigned long)d.sample_count,(unsigned long)errors,a.x,a.y,a.z,g.x,g.y,g.z,quiet,axis,turns*90,data.roll_f,data.pitch_f,d.fusion_enabled);
             next_log=now+(d.sample_count<4000 || now<trace_until ? 1000000 : 10000000);
         }
         portENTER_CRITICAL(&guard);

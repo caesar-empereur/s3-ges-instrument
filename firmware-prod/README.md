@@ -1,0 +1,58 @@
+# ESP32-S3 生产与发版
+
+## 查看运行日志
+
+客户版 **customer/USB-updater/monitor.bat** 可独立运行，只显示选定的应用日志。更新成功后也会自动进入相同的监视界面，按 Q 退出。脚本由 bundle.py 从更新工具的共享代码生成。内部排查请使用下方的 monitor.cmd。
+
+连接仪表原生 USB 口，关闭占用串口的软件，双击 **monitor.cmd**。只有一块仪表时直接打开 IDF Monitor，多块时选择编号。启动不复位，不依赖本地 ELF，不解析崩溃地址。按 Ctrl+] 退出后再更新。QMI 日志中 axis=2 是默认安装轴，rot 是屏幕角度，r 和 p 是横滚和俯仰（度）。旧固件可能不显示 rot。
+
+## 双击操作
+
+1. 修改程序或资源后，双击 **build.cmd**。无需连接板子。看到“编译和加密完成”后，从 customer 取文件。失败时不要下发旧文件。
+2. 每块新板首次使用时，接好原生 USB 数据线，关闭串口监视器，双击 **factory.cmd**。输入列表中的设备编号，然后核对端口和序列号。输入完整序列号后开始整片写入。校验通过后按提示输入 **BURN**，永久写入密钥和安全位。保持供电直到看到启动检查结果。
+3. 已经加密的板子使用 USB 更新工具，后续不用再烧密钥。每次整片更新均会清空设置、配对和标定。
+
+4. 烧录后若提示串口拒绝访问或验证未完成，请关闭串口监视器，双击 **verify.cmd** 选择原板。它会重启并读取安全状态，核对启动版本和资源，不写入 Flash 或 eFuse。核对依据是当前 customer/instrument.bin，请勿先替换固件或重复首次烧录。
+
+在设备选择界面按 R 再回车可重新检测。选择设备或确认序列号时直接回车可取消。开始整片写入后不要中途退出。两个窗口都会停留显示结果。
+
+**只向客户发送 [customer](customer/) 中的文件。** 首次提供 USB-updater.zip 和 instrument.bin，以后只发送 instrument.bin。不要打包整个工程或 firmware-prod。
+
+| 目录 | 用途 |
+|---|---|
+| customer | 客户加密固件及更新工具压缩包 |
+| private | 工厂留存的明文镜像 instrument-plain.bin，禁止直接烧录或外发 |
+| keys | 只使用 flash.key。retired 归档已停用的签名文件 |
+| config | 量产配置 sdkconfig.release、本机构建配置和密钥指纹 |
+| scripts | 加密打包、首次烧录及虚拟芯片测试源码 |
+| [updater](updater/README.md) | BAT 更新工具源码，双击或拖入 BIN，支持输入设备编号或 COM 端口 |
+| build | ESP-IDF 自动生成的量产构建缓存，包含明文代码 |
+
+## 密钥和环境
+
+先离线备份 **firmware-prod/keys/flash.key**。这是本批次唯一使用的 32 字节 XTS-AES-128 密钥，换电脑时恢复原文件并限制目录访问权限。Git 忽略 keys、private、customer 和 build，克隆仓库不会恢复密钥。config/flash.sha256 用于核对密钥。仅全新产品线且没有原密钥和指纹时才运行 `python firmware-prod/scripts/keys.py`。
+
+本机使用 ESP-IDF 5.5.3、esptool 4.12.0 和 16 MiB 原生 USB Serial/JTAG 仪表。不要使用普通 VS Code Flash 或明文镜像烧录量产板。
+
+## 两个 build 目录
+
+工程根目录的 build 用于日常开发。firmware-prod/build 是使用 config/sdkconfig.release 量产配置独立编译同一份源码得到的缓存，原先叫 build-release。这里保存明文引导程序、分区表、应用和资源等中间文件。factory.cmd 会用它们核对客户包和密钥。若清理了该目录，先重新双击 build.cmd。
+
+## 固件布局
+- 0x0 引导程序、0x10000 分区表、0x20000 factory 程序按各自地址做硬件 XTS 加密。0x11000 的 NVS 保持未加密、初始全 FF。0x17000 空洞保存版本和 SHA-256 校验值。0xBA0000 的图片、语音为明文。编译进程序的字体、图标等常量随程序加密。
+- 所有更新均覆盖 16 MiB，包括设置、配对和标定。无 B 槽。断电后用同一份密文从头重刷。NVS 未加密意味着持有 Flash 的人可读取其中的配置和凭据。
+
+## 快速烧录
+
+新板使用 RAM Stub 压缩传输，写完重新进入 ROM 并核对同一台设备的 MAC 和整片 MD5，再允许写 eFuse。已加密板通过安全下载模式写入，不能运行 Stub。两条路径都按 4 KiB 扇区区分数据和全 FF 空白区。空白区只擦除，仍然重置整片。窗口显示实际传输量及耗时。
+
+客户首次解压 USB-updater.zip 后双击「更新固件.bat」，也可将 BIN 拖到 BAT 上。只需 BAT 和 BIN，使用 Windows 自带的 Windows PowerShell 5.1 和 .NET Framework。发布时同步更新 customer/USB-updater 中的脚本与说明。只重打客户工具包可在 IDF 终端运行 `python firmware-prod/scripts/bundle.py`，客户电脑无需 Python。可使用 `更新固件.bat --check` 离线核对镜像。
+
+## 新板首次烧录
+
+先用一台可报废样板测试。首次烧录永久修改芯片。操作前备份 flash.key，关闭串口监视器，连接稳定电源并核对目标端口。
+脚本检查芯片、容量、密钥槽和安全状态。输入完整 USB 序列号后整片写入密文，ROM 校验通过后再输入 BURN，批量写入 BLOCK_KEY0 和安全位。烧入后密钥不可读写，SPI_BOOT_CRYPT_CNT 固定为 7，禁用 JTAG、直接启动、下载缓存和手动加密，锁定缓存保护位，保留 ROM 安全下载。eFuse 操作不可逆。若烧录过程异常，请停止并检查芯片状态，勿强制重烧。
+
+出货前验证断电冷启动、设置保存、图片、声音、原生 USB 重连，并实际用更新站再刷另一版本。必须验证整片更新后设置重置。安全下载不支持普通回读，更新工具通过 SHA-256 校验、传输应答和应用启动回报检查结果。没有实板验证前不要批量生产。
+
+所有板共用同一密钥，泄露影响全批，板间可复制密文。SHA-256 只能检测文件损坏，不能认证发布者。未启用签名、Secure Boot 或防降级。不同密钥批次不可混刷。参考 [乐鑫 Flash 加密](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/security/flash-encryption.html) 和 [外部启用流程](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/security/security-features-enablement-workflows.html)。
