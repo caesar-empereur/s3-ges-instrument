@@ -1,0 +1,109 @@
+"""Export raw LVGL RGB565 frames. Run after both language passes."""
+from pathlib import Path
+from PIL import Image
+import csv, hashlib, zipfile, re, collections
+root=Path(__file__).resolve().parents[2]
+src=root/'build/capture'
+out=root/'软著界面截图'
+out.mkdir(exist_ok=True)
+categories=['系统设置','显示设置','声音设置','仪表设置','传感器设置','记录与文件']
+groups=['启动','姿态与导航','行车仪表','仪表主题','离线地图','主菜单','分类菜单','配置详情','交互与状态','电源提示']
+titles={}
+for line in (src/'zh/run.log').read_text(encoding='utf-8').splitlines():
+ if line.startswith('TITLE '):
+  _,c,i,t=line.split(' ',3)
+  titles[int(c),int(i)]=t
+assert len(titles)==27
+fixed=dict(vin='车辆VIN码',boot_logo='品牌启动',boot_progress='系统初始化',imu='IMU航向_135度',alarm='车辆检测_超速与转速报警',pan='Z17_平移地图',file='SD卡文件详情',online_1='Wi-Fi已连接',online_2='蓝牙已连接',password='Wi-Fi密码输入',pause='OBD检测暂停',rec_1='陀螺仪录制中',rec_2='轨迹记录中',plug='接入电源',power='关机进度',warn_1='低电量提醒',warn_2='即将关机')
+dials={6:'时速表',9:'转速表',10:'车道仪表',11:'行车信息',12:'车辆检测'}
+def label(key):
+ k=key[3:]
+ if k in fixed:return fixed[k]
+ kind,*a=k.split('_')
+ n,*b=map(int,a)
+ if kind=='att':return ('车载坡度仪' if n==8 else '飞行姿态仪')+'_'+['水平','横滚18度_俯仰9度','横滚负23度_俯仰负12度','静止校准','IMU离线'][b[0]]
+ if kind=='gps':return 'GPS_'+['未定位','已定位_节与米','已定位_公里每小时与英尺','已定位_公里每小时与米'][n]
+ if kind=='compass':return f'GPS航向_{n:03}度'
+ if kind=='empty':return dials[n]+'_无数据'
+ if kind in ['dash','picker']:
+  if n>10:return dials[n]+'_已连接'
+  theme=(['琥珀车道','青色车道','赤红车道'] if n==10 else [('金黄双环' if n==6 else '青色双环'),'三色双环','三色填充'])[b[0] if kind=='picker' else b[1]]
+  if kind=='picker':return dials[n]+'_选择'+theme
+  r,t,i=b
+  if n==9:return f'转速表_{theme}_{[0,1800,3500,5300,7000][i]:04}RPM'
+  if n==6:return f'时速表_{240<<r}量程_{theme}_{i*(60<<r):03}kmh'
+  return f'车道仪表_{theme}_{40*i:03}kmh'
+ if kind=='map':return f'Z{n:02}_离线地图'
+ if kind=='button':return 'Z17_'+['放大','缩小','定位'][n-5]+'按键'
+ if kind=='main':return categories[n-1]
+ if kind in ['list','config']:return categories[n-1]+'_'+titles[n,b[0]]
+ if kind=='theme':return '菜单主题_'+['青色','橙色','白色','透明'][n]
+ raise ValueError(key)
+chosen=set("""01_boot_logo 01_boot_progress 02_att_8_1 02_att_2_1 02_compass_068 02_gps_3
+03_dash_06_0_0_0 03_dash_06_0_0_2 03_dash_06_0_0_4 03_dash_09_0_1_0 03_dash_09_0_1_2 03_dash_09_0_1_4
+03_dash_10_0_0_2 03_dash_11_0_0_0 03_dash_12_0_0_0 04_picker_06_2 05_map_08 05_map_12 05_map_16
+06_main_04 07_list_05_03 08_config_01_04 08_config_02_03 08_config_03_05 08_config_04_03 08_config_05_01 08_config_05_04 08_config_05_05 08_config_06_03 09_rec_2""".split())
+rows=[];seen=set()
+for lang in ['zh','en']:
+ for key in sorted((src/lang/'run.log').read_text(encoding='utf-8').splitlines()):
+  if not re.match(r'^\d\d_',key):continue
+  raw=(src/lang/(key+'.raw')).read_bytes()
+  assert len(raw)==460800
+  digest=hashlib.sha256(raw).digest()
+  if digest in seen:continue
+  seen.add(digest)
+  section=key[:2]+'_'+groups[int(key[:2])-1]
+  version='中文' if lang=='zh' else '英文补充'
+  name=label(key)
+  rel=Path(version)/section/f'{len(rows)+1:03}_{name}.png'
+  path=out/rel;path.parent.mkdir(parents=True,exist_ok=True)
+  im=Image.frombytes('RGB',(480,480),raw,'raw','BGR;16')
+  assert im.getbbox()
+  im.save(path)
+  with Image.open(path) as test:
+   assert test.size==(480,480) and test.format=='PNG'
+   test.verify()
+  rows.append((version,section,name,rel.as_posix(),lang=='zh' and key in chosen))
+assert sum(r[-1] for r in rows)==len(chosen)
+note="""ESP32-S3 仪表软件界面截图
+共 %d 张独立 PNG，原始分辨率 480×480。双击“截图索引.html”可筛选、搜索并查看原图。精选包提供 30 张中文示例。
+
+采集方法
+在 Windows 主机上编译本工程的 LVGL、界面源码、字体和仪表资源，使用 16 位 RGB565 全帧缓冲输出，转换为 PNG。未连接读取屏幕，未刷写设备。展示当前启用的 10 个主页面、6 类菜单和 27 个设置页，以及部分交互与提示。英文补充仅保留与中文像素不同的画面。未遍历全部选项组合、动画帧和异常情形。
+
+数据与说明
+GPS、姿态、OBD、系统负载、无线设备、电池与存储等为演示输入，不代表实测。示例定位在深圳。时速表量程为 240、480、960 km/h，转速表量程为 7000 RPM。取样为 0%%、25%%、50%%、75%%、100%%。程序按百转取整，因此 1750 和 5250 RPM 在数字区显示为 1800 和 5300。车道仪表无固定表盘上限，示例为 0 至 160 km/h。
+离线地图使用本机 shenzhen-0-17 和 quanguo-11 瓦片。Z0 至 Z3 受世界边界和本地覆盖范围影响存在留白。优先选用 Z4 至 Z17。底图属于外部素材，请在使用前核对来源及署名。
+“姿态融合”页面提示与选项存在重叠，部分英文长标题可能被裁切。截图按原界面保留，精选包未收录该页。
+"""%len(rows)
+(out/'采集说明.txt').write_text(note,encoding='utf-8-sig')
+with (out/'截图清单.csv').open('w',encoding='utf-8-sig',newline='') as f:
+ w=csv.writer(f);w.writerow(['语言','分组','画面','文件','精选'])
+ for v,g,n,p,s in rows:w.writerow([v,g,n,p,'是' if s else ''])
+html="""<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>仪表软件 · 截图库</title>
+<style>body{background:#101720;color:#f7fbff;font:15px system-ui;margin:3vw}h1{font-size:30px}p,small{color:#abc0d5}nav{position:sticky;top:0;background:#101720ee;padding:12px 0;z-index:1}input,select,button{border:1px solid #3d5366;padding:10px;color:white;background:#203040;border-radius:7px;margin:3px}button.active{background:#006b65}main{display:grid;grid-template-columns:repeat(auto-fill,minmax(218px,1fr));gap:18px}a{color:inherit;text-decoration:none}main a{border-radius:12px;background:#1c2836;overflow:hidden}main a:hover{outline:2px solid #36daca}img{display:block;width:100%;aspect-ratio:1}div{padding:14px;line-height:1.7}b, p a{color:#65dfce}</style>
+<h1>ESP32-S3 仪表软件 · 截图库</h1><p>480 × 480 PNG　／　LVGL 主机渲染　／　演示数据　 · 　点击画面打开原图　 · 　<a href="采集说明.txt">采集说明</a></p>
+<nav><button id=pick>精选 30 张</button><select id=lang><option value="">全部语言</option><option>中文</option><option>英文补充</option></select><select id=group><option value="">全部分组</option>"""
+html+=''.join(f'<option>{g}</option>' for g in sorted(set(r[1] for r in rows)))+'</select><input id=q placeholder="搜索转速、GPS、Z12…"><b id=count></b></nav><main>'
+for v,g,n,p,s in rows:
+ html+=f'<a target="_blank" href="{p}" data-pick="{int(s)}" data-lang="{v}" data-group="{g}"><img loading=lazy src="{p}" alt="{n}"><div><small>{Path(p).name[:3]}　{v} · {g[3:]}</small><br>{n.replace("_"," · ")}</div></a>'
+html+='''</main><script>
+const [pick,lang,group,q,count]=['pick','lang','group','q','count'].map(k=>document.getElementById(k));
+function filter(){let n=0;for(const a of document.querySelectorAll('main a')){
+a.hidden=(pick.classList.contains('active')&&a.dataset.pick!='1')||(lang.value&&a.dataset.lang!=lang.value)||(group.value&&a.dataset.group!=group.value)||!a.textContent.toLowerCase().includes(q.value.trim().toLowerCase());if(!a.hidden)n++}count.textContent='　'+n+' 张';scrollTo(0,0)}
+pick.onclick=()=>{pick.classList.toggle('active');lang.value=group.value=q.value='';filter()};lang.onchange=group.onchange=q.oninput=filter;filter()</script></html>'''
+(out/'截图索引.html').write_text(html,encoding='utf-8')
+for short in [False,True]:
+ archive=root/('软著精选30张.zip' if short else '软著界面截图.zip')
+ with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
+  for v,g,n,p,s in rows:
+   if not short or s:z.write(out/p,Path(p).name if short else p)
+  for t in (['采集说明.txt'] if short else ['截图索引.html','采集说明.txt','截图清单.csv']):z.write(out/t,t)
+ with zipfile.ZipFile(archive) as z:
+  assert z.testzip() is None
+  assert sum(n.endswith('.png') for n in z.namelist())==(30 if short else len(rows))
+  if not short:
+   links=re.findall(r'(?:href|src)="([^"]+)"',html)
+   assert all(n in z.namelist() and (out/n).is_file() for n in links)
+   print(len(links),'links verified')
+print(collections.Counter(v for v,*rest in rows),len(rows))

@@ -1,0 +1,111 @@
+#include "map/map-sd.h"
+#undef MAP_SD_RGB565_ROOT
+#define MAP_SD_RGB565_ROOT "D:/map/bin/shenzhen-0-17"
+// Read the original local tiles. Fall back to national coverage for neighbours.
+static FILE *tile_open(const char *path,const char *mode){
+ FILE *f=fopen(path,mode);
+ if(f || strncmp(path,MAP_SD_RGB565_ROOT,strlen(MAP_SD_RGB565_ROOT)))return f;
+ char other[256];snprintf(other,sizeof other,"D:/map/bin/quanguo-11%s",path+strlen(MAP_SD_RGB565_ROOT));
+ return fopen(other,mode);
+}
+#define fopen tile_open
+#include "map.inc"
+#undef fopen
+#include "brand/brand-splash.h"
+#include "font/app-font.h"
+#include "gesture/gesture-lvgl.h"
+#include "gesture/compass-lvgl.h"
+#include "gps/gps-ui-lvgl.h"
+#include "speed/speed-ui.h"
+#include "speed/obd.h"
+#include "configui/configlvgl.h"
+#include "configui/config-save.h"
+#include "BATTERY/battery-ui.h"
+#include <cstdarg>
+extern "C" void menus();
+bool map_sd_is_mounted(){return true;}
+bool osm_wifi_ready(){return false;}
+bool osm_active(const char*){return false;}
+bool osm_request(const char*){return false;}
+bool osm_complete(){return false;}
+bool osm_backoff(){return false;}
+bool osm_take(char*,uint16_t**,bool*){return false;}
+static float speed=72,rpm=2400;
+obd::Vin obd::vehicle_vin(bool){return {Vin::ready,"1M8GDM9AXKP042788"};}
+obd::Sample obd::snapshot(){
+ if(speed<0)return {};
+ Sample s{{speed,rpm,88,13.8,76,5.6,1,138,101,0}};
+ for(auto &t:s.stamp)t=esp_timer_get_time()/1000;
+ s.gear=speed==0?Gear::park:gear_code(speed<80?3:6);s.gear_at=s.stamp[Speed];
+ s.online=true;s.trip=64.52;s.bootTrip=32.66;s.driving=2254000;s.accel=7.8;s.brake=3.2;
+ return s;
+}
+alignas(64) static uint16_t buf[480*480];
+extern "C" void settle(int ms){for(int t=0;t<ms;t+=20){lv_tick_inc(20);lv_timer_handler();}}
+extern "C" void shot(const char *fmt,...){
+ char path[180];va_list a;va_start(a,fmt);vsnprintf(path,sizeof path,fmt,a);va_end(a);
+ puts(path);lv_obj_invalidate(lv_screen_active());lv_refr_now(nullptr);
+ strcat(path,".raw");FILE *f=fopen(path,"wb");fwrite(buf,1,sizeof buf,f);fclose(f);
+}
+#include "boot.inc"
+extern "C" {void colors();extern int batmode;}
+int main(int argc,char**){
+ setbuf(stdout,nullptr);lv_init();auto d=lv_display_create(480,480);
+ lv_display_set_buffers(d,buf,nullptr,sizeof buf,LV_DISPLAY_RENDER_MODE_FULL);
+ lv_display_set_flush_cb(d,[](lv_display_t *d,const lv_area_t*,uint8_t*){lv_display_flush_ready(d);});
+ config_language=argc>1?1:0;battery_ui_init();configlvgl_ui_init();brand_splash_show();shot("01_boot_logo");system_up_ui_lvgl();
+
+ gps_data_t g{true,true,true,true,10000,true,20,68,36,22.5431,114.0579,68,72,36,39,118,36,118,12,16,"2026-12-22 10:25:30",32.6};
+ for(int p:{8,2})for(int i:{0,1,2,3,4}){
+   ges_show_type=p;ges_data_t a{};a.roll=i==1?18:i==2?-23:0;a.pitch=i==1?9:i==2?-12:0;a.yaw=68;
+   a.gps_fix_valid=a.gps_speed_valid=a.gps_altitude_valid=1;a.gps_latitude=g.latitude;a.gps_longitude=g.longitude;
+   a.gps_sat_num=12;a.beidou_sat_num=16;a.ground_speed=a.air_speed=72;a.air_speed_kont=39;a.altitude=36;a.altitude_feet=118;
+   if(i>=3)a.attitude_status=i-2;drawGestureByDataLvgl(p,a,0,0);settle(100);shot("02_att_%d_%d",p,i);
+ }
+ ges_show_type=4;compass_lvgl_set_heading_status(true,true,true);
+ for(int a:{0,68,225}){compass_lvgl_draw_at(a,0,0);settle(100);shot("02_compass_%03d",a);}
+ compass_lvgl_set_heading_status(false,false,false);compass_lvgl_draw_at(135,0,0);settle(100);shot("02_imu");
+ ges_show_type=5;gps_ui_draw_at({},0,0);settle(100);shot("02_gps_0");
+ gps_ui_draw_at(g,0,0);settle(100);shot("02_gps_1");
+ config_speed_unit=KMH;config_altitude_unit=FEET;gps_ui_draw_at(g,0,0);settle(150);shot("02_gps_2");
+ config_altitude_unit=METER;gps_ui_draw_at(g,0,0);settle(150);shot("02_gps_3");config_speed_unit=KNOT;
+ if(argc==1){
+ for(int p:{6,9,10,11,12}){
+   ges_show_type=p;
+   for(int r=0;r<(p==6?3:1);r++){
+     config_speed_range=r;
+     for(int t=0;t<(p<=10?3:1);t++){
+       if(t){speed_theme_action(p,dashboard::Choice::open);speed_theme_action(p,dashboard::Choice::down);speed_theme_action(p,dashboard::Choice::accept);}
+       for(int i=0;i<=(p<=10?4:0);i++){
+          speed=p==6?(60<<r)*i:p==9||p==10?40*i:72;rpm=p==9?1750*i:p<=10?1000*i:2400;
+          for(int k=0;k<18;k++){lv_tick_inc(50);speed_ui_draw_at(p,speed,0,0);}
+          settle(100);shot("03_dash_%02d_%d_%d_%d",p,r,t,i);
+          if(p==11){
+             speed_theme_touch(p,80,400,0,0);settle(100);shot("03_vin");
+             speed_theme_touch(p,240,294,0,0);
+          }
+          if(i==2 && r==0){speed_theme_action(p,dashboard::Choice::open);settle(150);shot("04_picker_%02d_%d",p,t);speed_theme_action(p,dashboard::Choice::cancel);}
+       }
+     }
+     if(p==6){speed_theme_action(p,dashboard::Choice::open);speed_theme_action(p,dashboard::Choice::down);speed_theme_action(p,dashboard::Choice::accept);}
+   }
+ }
+ speed=135;rpm=4200;
+ for(int k=0;k<4;k++){lv_tick_inc(100);speed_ui_draw_at(12,speed,0,0);}shot("03_alarm");
+ speed=-1;rpm=0;for(int p:{6,9,10,11,12}){
+   ges_show_type=p;for(int k=0;k<4;k++){lv_tick_inc(100);speed_ui_draw_at(p,speed,0,0);}shot("03_empty_%d",p);
+ }
+ }
+ config_speed_range=0;ges_show_type=7;
+ for(int z=0;z<=17;z++){
+   map_ui_set_zoom(z);map_ui_set_heading(68);
+   for(int i=0;i<20;i++){lv_tick_inc(100);map_ui_draw_at(g,0,0);}
+   settle(100);shot("05_map_%02d",z);
+ }
+ for(int i=5;i<=7;i++){map_ui_set_control_active(i);settle(120);shot("05_button_%d",i);}
+ map_ui_set_control_active(0);map_ui_pan_by_pixels(80,60);for(int i=0;i<20;i++){lv_tick_inc(100);map_ui_draw_at(g,0,0);}shot("05_pan");
+ menus();colors();
+ battery_ui_plug_tick(true,500);settle(100);shot("10_plug");battery_ui_plug_tick(false,0);
+ for(batmode=1;batmode<=2;batmode++){settle(400);shot("10_warn_%d",batmode);}
+ batmode=0;battery_ui_power_frame(true,245);settle(100);shot("10_power");puts("done");
+}
