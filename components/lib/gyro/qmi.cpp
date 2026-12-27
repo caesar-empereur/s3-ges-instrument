@@ -1,7 +1,7 @@
 #include "qmi.h"
 #include "qmi-diag.h"
 #include "attitude-response.h"
-#include "flight-recorder.h"
+#include "imu-rest-window.h"
 #include "../configui/config-save.h"
 #include "bsp/esp-bsp.h"
 #include "driver/i2c_master.h"
@@ -89,10 +89,11 @@ static void sample_task(void*){
         ESP_LOGE("QMI","WHO_AM_I failed");
         delay(1500);
     }
-    imu::GravityFusion fusion;
+    imu::GyroHeading heading;
+    ImuRestWindow rest;
+    rest.reject_slow_tilt=true;
     imu::GForce meter;
     imu::AngleResponse response;
-    auto &filter=fusion.attitude;
     Vec trim{};
     qmi_diag_t d={};
     d.initialized=true;
@@ -108,7 +109,7 @@ static void sample_task(void*){
         remount_requested=false;
         portEXIT_CRITICAL(&guard);
         if(reset){
-            fusion={}; meter={}; response={}; trim={};
+            heading={}; rest.reset(); meter={}; response={}; trim={};
             axis=0;
             quiet=0;
             bias={};
@@ -117,7 +118,7 @@ static void sample_task(void*){
         }
         int16_t raw[7];
         if(!read_regs(0x33,raw,sizeof raw)){
-            ++errors; quiet=0; d.rest_confirmed=false; continue;
+            ++errors; quiet=0; continue;
         }
         int64_t now=esp_timer_get_time();
         float dt=(now-prev)*1e-6f;
@@ -132,7 +133,6 @@ static void sample_task(void*){
         constexpr int samples=240;
         if(d.bias_ready || dt>.05f || fabsf(length-1)>.18f || g.norm()>35.f){
             quiet=0;
-            d.rest_confirmed=false;
         }else{
             if(!quiet){
                 mean_g={}; mean_a={};
@@ -145,9 +145,9 @@ static void sample_task(void*){
             gyro_m2+=dg.dot(g+mean_g*(-1));
             acc_m2+=da.dot(a+mean_a*(-1));
             if(quiet==samples){
-                d.rest_confirmed=gyro_m2/samples<2.25f && acc_m2/samples<.0004f &&
+                bool stationary=gyro_m2/samples<2.25f && acc_m2/samples<.0004f &&
                     mean_a.norm()>.85f;
-                if(d.rest_confirmed && !d.bias_ready){
+                if(stationary){
                     if(!axis){
                         axis=imu::manual_mount(mean_a,turns);
                         if(axis && (!storage || nvs_set_i8(nv,"manual_up",axis)!=ESP_OK ||
@@ -157,7 +157,7 @@ static void sample_task(void*){
                     if(axis){
                         bias=mean_g;
                         d.bias_ready=true;
-                        fusion.align(imu::body(mean_a,axis));
+                        heading.align(imu::body(mean_a,axis));
                         ESP_LOGI("QMI","up axis %d, gyro bias %.3f %.3f %.3f",axis,bias.x,bias.y,bias.z);
                     }
                 }
@@ -168,61 +168,41 @@ static void sample_task(void*){
         d.a[0]=a.x; d.a[1]=a.y; d.a[2]=a.z;
         d.g[0]=g.x; d.g[1]=g.y; d.g[2]=g.z;
         d.sample_count++;
-        d.fusion_enabled=config_save_get(CONFIG_SAVE_ATTITUDE_FUSION)==ATTITUDE_FUSION_ON;
         ges_data_t data={};
         data.attitude_status=1;
         // Live accelerometer preview even before the stationary window completes.
         int active_axis=imu::mounting_axis(axis);
         bool clipped=false;
         for(int i=1;i<=6;i++) if(abs((int)raw[i])>=32760) clipped=true;
-        if(!d.bias_ready && length>.1f && !clipped){
-            Vec v=response.sample(filter.angles(imu::body(a,active_axis),false,turns),dt,turns,g);
-            data.roll_f=v.x; data.pitch_f=v.y;
-            data.roll=lroundf(v.x); data.pitch=lroundf(v.y);
-            data.attitude_float_valid=1;
-        }
+        Vec acc=imu::body(a,active_axis);
+        Vec rate=imu::body(g+bias*(-1),active_axis)+trim*(-1);
         if(d.bias_ready){
-            Vec acc=imu::body(a,axis);
-            Vec rate=imu::body(g+bias*(-1),axis)+trim*(-1);
-            Vec residual{};
-            if(fusion.step(acc,rate,dt,(uint32_t)(now/1000),clipped,residual)){
-                trim=trim+residual;
-                // Correct long-term gyro drift only near the static 1 g norm.
-                if(fabsf(fusion.gravity-1.f)<.012f) meter.up=filter.up();
+            bool valid=!clipped && dt>0 && dt<.05f;
+            float acceleration[]={acc.x,acc.y,acc.z}, rotation[]={rate.x,rate.y,rate.z};
+            // Stationary bias correction only serves the compass and G meter.
+            if(rest.update(uint32_t(now/1000),acceleration,rotation,valid)){
+                trim=trim+Vec{rest.bias_dps[0],rest.bias_dps[1],rest.bias_dps[2]};
+                heading.level({rest.mean[0],rest.mean[1],rest.mean[2]});
+                if(fabsf(rest.gravity_g-1.f)<.012f) meter.up=heading.up();
+            }else if(valid){
+                heading.update(rate,dt);
             }
-            if(!clipped && dt>0 && dt<.05f){
-                Vec point=meter.sample(acc,rate,filter.up(),dt,turns);
+            if(valid){
+                Vec point=meter.sample(acc,rate,heading.up(),dt,turns);
                 data.g_right=point.x;
                 data.g_forward=-point.y;
                 data.g_valid=true;
             }else meter={};
-            d.rest_confirmed=fusion.long_rest.stationary;
-            float kp=d.fusion_enabled?fusion.kp:0;
-            Vec v;
-            if(d.fusion_enabled){
-                v=filter.angles({},true,turns);
-                response.rotation=4;
-            }else if(length>.1f && !clipped){
-                v=response.sample(filter.angles(acc,false,turns),dt,turns,rate);
-            }else{
-                v=response.value;
-                v.z=filter.angles({},true,turns).z;
-            }
+            data.yaw=(360+lroundf(heading.yaw()))%360;
+        }
+        if(length>.1f && !clipped)
+            response.sample(heading.angles(acc,turns),dt,turns,rate);
+        if(response.rotation==turns){
+            Vec v=response.value;
             data.roll_f=v.x; data.pitch_f=v.y;
             data.roll=lroundf(v.x); data.pitch=lroundf(v.y);
-            data.yaw=(360+lroundf(v.z))%360;
             data.attitude_float_valid=1;
-            data.attitude_status=0;
-            FlightSample s={};
-            s.time_us=now; s.dt_s=dt; s.temperature_c=raw[0]/256.f;
-            for(int i=0;i<3;i++){
-                s.raw[i]=raw[i+1]; s.raw[i+4]=raw[i+4];
-                s.acc_g[i]=d.a[i]; s.gyro_dps[i]=d.g[i];
-            }
-            s.raw[3]=raw[0]; s.read_errors=errors;
-            s.roll_deg=v.x; s.pitch_deg=v.y; s.yaw=data.yaw;
-            s.fusion=d.fusion_enabled; s.kp=kp; s.acc_used=kp>0; s.timing_gap=dt>=.05f;
-            flight_recorder_submit(s);
+            if(d.bias_ready) data.attitude_status=0;
         }
         static int64_t next_log;
         static unsigned last_turns=4;
@@ -234,8 +214,8 @@ static void sample_task(void*){
             ESP_LOGI("QMI","rotation=%u up=%d",turns*90,imu::screen_axis(active_axis,turns));
         }
         if(now>=next_log){
-            ESP_LOGI("QMI","n=%lu err=%lu acc=%.3f %.3f %.3f gyro=%.2f %.2f %.2f quiet=%d axis=%d rot=%u r=%.1f p=%.1f fusion=%d",
-              (unsigned long)d.sample_count,(unsigned long)errors,a.x,a.y,a.z,g.x,g.y,g.z,quiet,axis,turns*90,data.roll_f,data.pitch_f,d.fusion_enabled);
+            ESP_LOGI("QMI","n=%lu err=%lu acc=%.3f %.3f %.3f gyro=%.2f %.2f %.2f quiet=%d axis=%d rot=%u r=%.1f p=%.1f",
+              (unsigned long)d.sample_count,(unsigned long)errors,a.x,a.y,a.z,g.x,g.y,g.z,quiet,axis,turns*90,data.roll_f,data.pitch_f);
             next_log=now+(d.sample_count<4000 || now<trace_until ? 1000000 : 10000000);
         }
         portENTER_CRITICAL(&guard);

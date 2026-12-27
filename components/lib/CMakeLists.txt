@@ -46,7 +46,6 @@ idf_component_register(
     "BATTERY/battery.c"
     "audio/beeper.c"
     "resources.c"
-    "gyro/flight-recorder.cpp"
 
     "wireless/wifi-station.cpp"
     "wireless/bluetooth.cpp"

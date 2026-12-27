@@ -10,7 +10,6 @@
 #include "../font/app-font.h"
 #include "../gyro/qmi-diag.h"
 #include "../gyro/attitude-zero.h"
-#include "../gyro/flight-recorder-control.h"
 
 #include "../gesture/attitude-alarm.h"
 #include "../i18n/i18n.h"
@@ -34,7 +33,6 @@
 #include "../gps/gps-link-diag.h"
 #include "../gps/track-recorder.h"
 #include "../wireless/elm-diag.h"
-#define CONFIG_MENU_COUNT 29
 #define CONFIG_CATEGORY_COUNT 6
 // Reuse one set of rows across categories, including the top level.
 #define MENU_ROW_COUNT 8
@@ -105,12 +103,6 @@ static lv_obj_t * brightness_screen;
 static lv_obj_t * brightness_slider;
 static lv_obj_t * brightness_label;
 static lv_obj_t * battery_display_list;
-static lv_obj_t * attitude_fusion_screen;
-static lv_obj_t * attitude_fusion_list;
-static lv_obj_t * gyro_record_screen;
-static lv_obj_t * gyro_record_button, * gyro_record_button_label;
-static lv_obj_t * gyro_record_status_label, * gyro_record_details_label;
-static lv_timer_t * gyro_record_timer;
 static lv_obj_t * gyro_link_screen;
 static lv_obj_t * gps_link_screen, * heading_screen, * heading_list, * track_screen;
 static lv_obj_t * track_mode_list, * track_interval_slider, * track_interval_label;
@@ -174,7 +166,6 @@ typedef enum {
     CONFIG_ACTIVE_SOUND,
     CONFIG_ACTIVE_PRESSURE,
     CONFIG_ACTIVE_ATTITUDE_ZERO,
-    CONFIG_ACTIVE_ATTITUDE_FUSION,
     CONFIG_ACTIVE_FPS_DISPLAY,  /* 顺序必须和 menu_items 一致：CONFIG_ACTIVE_UNIT + 菜单序号 */
     CONFIG_ACTIVE_GYRO_LINK,
     CONFIG_ACTIVE_GPS_LINK,
@@ -182,7 +173,6 @@ typedef enum {
     CONFIG_ACTIVE_TRACK,
     CONFIG_ACTIVE_ALARM,
     CONFIG_ACTIVE_SD_BROWSER,
-    CONFIG_ACTIVE_GYRO_RECORD,
     CONFIG_ACTIVE_BATTERY_DISPLAY,
     CONFIG_ACTIVE_BRIGHTNESS,
     CONFIG_ACTIVE_ROTATION,
@@ -216,7 +206,6 @@ static void rotation_screen_init(void);
 static void theme_screen_init(void);
 static void select_theme(int index);
 static void apply_brightness(int value, bool commit);
-static void attitude_fusion_screen_init(void);
 static void gyro_link_screen_init(void);
 static void gps_link_screen_init(void);
 static void obd_link_screen_init(void);
@@ -229,7 +218,6 @@ static void pages_screen_init(void);
 static void track_screen_init(void);
 static void track_screen_update(lv_timer_t * timer);
 
-static void gyro_record_screen_init(void);
 static void alarm_screen_init(void);
 static void sd_browser_screen_init(void);
 static void status_screen_init(void);
@@ -243,14 +231,13 @@ static void animate_menu_level(int category);
 static void run_main_return_action(bool wait_release);
 static void run_child_return_action(bool wait_release);
 
-static config_menu_item_t menu_items[CONFIG_MENU_COUNT] = {
+static config_menu_item_t menu_items[CONFIG_ACTIVE_THEME - CONFIG_ACTIVE_UNIT + 1] = {
     {I18N_MENU_UNIT_SETTINGS, MENU_ICON_RULER, 0x9DD6FF, &unit_screen, unit_screen_init},
     {I18N_MENU_SPEED_RANGE, MENU_ICON_RANGE, 0xFFD77A, &speed_range_screen, speed_range_screen_init},
     {I18N_MENU_LANGUAGE_SETTINGS, LV_SYMBOL_KEYBOARD, 0x63FFAC, &language_screen, language_screen_init},
     {I18N_MENU_SOUND_SETTINGS, LV_SYMBOL_AUDIO, 0x74EAFF, &sound_screen, sound_screen_init},
     {I18N_MENU_PRESSURE_SETTINGS, LV_SYMBOL_IMAGE, 0xE2ACFF, &screen_setting_screen, screen_setting_screen_init},
     {I18N_MENU_ATTITUDE_ZERO, MENU_ICON_LEVEL, 0x61F7FF, &attitude_zero_screen, attitude_zero_screen_init},
-    {I18N_MENU_ATTITUDE_FUSION, LV_SYMBOL_SHUFFLE, 0xB5C2FF, &attitude_fusion_screen, attitude_fusion_screen_init},
     {I18N_MENU_FPS_DISPLAY, LV_SYMBOL_EYE_OPEN, 0x82FFAE, &fps_display_screen, fps_display_screen_init},
     {I18N_MENU_GYRO_LINK, MENU_ICON_GYRO, 0xFF93CC, &gyro_link_screen, gyro_link_screen_init},
     {I18N_MENU_GPS_LINK, MENU_ICON_SATELLITE, 0xFFE477, &gps_link_screen, gps_link_screen_init},
@@ -258,7 +245,6 @@ static config_menu_item_t menu_items[CONFIG_MENU_COUNT] = {
     {I18N_MENU_TRACK_RECORDING, LV_SYMBOL_SAVE, 0x72FFBB, &track_screen, track_screen_init},
     {I18N_ALARM_AIR, MENU_ICON_AIRCRAFT, 0xFF928C, &alarm_pages[AIR], alarm_screen_init},
     {I18N_MENU_SD_BROWSER, LV_SYMBOL_DIRECTORY, 0xFFD565, &sd_browser_screen, sd_browser_screen_init},
-    {I18N_MENU_GYRO_RECORD, LV_SYMBOL_SAVE, 0xFFA28A, &gyro_record_screen, gyro_record_screen_init},
     {I18N_MENU_BATTERY_DISPLAY, LV_SYMBOL_BATTERY_FULL, 0x69FFA4, &battery_display_screen, battery_display_screen_init},
     {I18N_MENU_BRIGHTNESS, MENU_ICON_BULB, 0xFFE478, &brightness_screen, brightness_screen_init},
     {I18N_MENU_ROTATION, LV_SYMBOL_REFRESH, 0x7FE8FF, &rotation_screen, rotation_screen_init},
@@ -298,10 +284,10 @@ static const config_category_t categories[CONFIG_CATEGORY_COUNT] = {
       CONFIG_ACTIVE_DRIVE, CONFIG_ACTIVE_MAP_AUDIO}},
     {{I18N_MENU_INSTRUMENTS, MENU_ICON_DIAL, 0xC2ADFF, NULL, NULL}, 6,
      {CONFIG_ACTIVE_UNIT, CONFIG_ACTIVE_SPEED_RANGE, CONFIG_ACTIVE_SOURCE, CONFIG_ACTIVE_PAGES, CONFIG_ACTIVE_PRESSURE, CONFIG_ACTIVE_HEADING}},
-    {{I18N_MENU_SENSORS, LV_SYMBOL_REFRESH, 0xFF909C, NULL, NULL}, 5,
-     {CONFIG_ACTIVE_ATTITUDE_ZERO, CONFIG_ACTIVE_ATTITUDE_FUSION, CONFIG_ACTIVE_GYRO_LINK, CONFIG_ACTIVE_GPS_LINK, CONFIG_ACTIVE_OBD_LINK}},
-    {{I18N_MENU_RECORDS_FILES, LV_SYMBOL_DIRECTORY, 0xFFDE72, NULL, NULL}, 3,
-     {CONFIG_ACTIVE_GYRO_RECORD, CONFIG_ACTIVE_TRACK, CONFIG_ACTIVE_SD_BROWSER}},
+    {{I18N_MENU_SENSORS, LV_SYMBOL_REFRESH, 0xFF909C, NULL, NULL}, 4,
+     {CONFIG_ACTIVE_ATTITUDE_ZERO, CONFIG_ACTIVE_GYRO_LINK, CONFIG_ACTIVE_GPS_LINK, CONFIG_ACTIVE_OBD_LINK}},
+    {{I18N_MENU_RECORDS_FILES, LV_SYMBOL_DIRECTORY, 0xFFDE72, NULL, NULL}, 2,
+     {CONFIG_ACTIVE_TRACK, CONFIG_ACTIVE_SD_BROWSER}},
 };
 
 static int visible_menu_count(void)
@@ -1228,7 +1214,6 @@ static void apply_button_focus(lv_obj_t * obj, bool focused)
 
 static int child_control_count(void)
 {
-    if(active_config_screen == CONFIG_ACTIVE_GYRO_RECORD) return 1;
     if(active_config_screen == CONFIG_ACTIVE_SOURCE) return 1;
     if(active_config_screen == CONFIG_ACTIVE_PAGES) return check_count;
     if(active_config_screen == CONFIG_ACTIVE_HEADING) return 1;
@@ -1243,8 +1228,7 @@ static int child_control_count(void)
        active_config_screen == CONFIG_ACTIVE_ROTATION ||
        active_config_screen == CONFIG_ACTIVE_BRIGHTNESS ||
        active_config_screen == CONFIG_ACTIVE_FPS_DISPLAY ||
-       active_config_screen == CONFIG_ACTIVE_BATTERY_DISPLAY ||
-       active_config_screen == CONFIG_ACTIVE_ATTITUDE_FUSION) {
+       active_config_screen == CONFIG_ACTIVE_BATTERY_DISPLAY) {
         return 1;
     }
     if(active_config_screen == CONFIG_ACTIVE_SOUND) {
@@ -1257,7 +1241,6 @@ static lv_obj_t * child_focus_obj(int index)
 {
     if(active_config_screen == CONFIG_ACTIVE_ROTATION) return rotation_list;
     if(active_config_screen == CONFIG_ACTIVE_BRIGHTNESS) return brightness_slider;
-    if(active_config_screen == CONFIG_ACTIVE_GYRO_RECORD) return gyro_record_button;
     if(active_config_screen == CONFIG_ACTIVE_SOURCE) return source_list;
     if(active_config_screen == CONFIG_ACTIVE_PAGES) return checks[index];
     if(active_config_screen == CONFIG_ACTIVE_HEADING) return heading_list;
@@ -1280,9 +1263,6 @@ static lv_obj_t * child_focus_obj(int index)
     }
     if(active_config_screen == CONFIG_ACTIVE_BATTERY_DISPLAY) {
         return battery_display_list;
-    }
-    if(active_config_screen == CONFIG_ACTIVE_ATTITUDE_FUSION) {
-        return attitude_fusion_list;
     }
     if(active_config_screen == CONFIG_ACTIVE_SOUND) {
         return index == 0 ? sound_volume_panel : sound_beep_enable_list;
@@ -1448,12 +1428,6 @@ static void adjust_focused_config_value(int direction)
         return;
     }
 
-    if(active_config_screen == CONFIG_ACTIVE_ATTITUDE_FUSION) {
-        uint8_t value = config_save_get(CONFIG_SAVE_ATTITUDE_FUSION);
-        set_option_value(attitude_fusion_list, CONFIG_SAVE_ATTITUDE_FUSION, value == 0 ? 1 : 0);
-        audio_beep_play();
-        return;
-    }
 
     if(active_config_screen == CONFIG_ACTIVE_SOUND) {
         if(selected_child_control == 0 && sound_volume_slider != NULL) {
@@ -1906,24 +1880,6 @@ static void language_screen_init(void)
     enable_screen_right_return(page);
 }
 
-/*
- * 姿态融合：开启 = 陀螺仪 + 加速度计融合，配合运动保护和静止校准；
- * 关闭 = 原来只用加速度计的算法。选中后立即保存，姿态采样任务下一个周期就切换。
- */
-static void attitude_fusion_screen_init(void)
-{
-    lv_obj_t * page = create_page_shell(&attitude_fusion_screen);
-    create_option_label(page, i18n_get(I18N_MENU_ATTITUDE_FUSION), 40, 206);
-    attitude_fusion_list = create_option_list(page, i18n_get(I18N_ATTITUDE_FUSION_ON),
-                                              i18n_get(I18N_ATTITUDE_FUSION_OFF), 280, 209,
-                                              CONFIG_SAVE_ATTITUDE_FUSION);
-    lv_obj_t * hint = create_calibration_text(page, i18n_get(I18N_FUSION_VEHICLE_HINT),
-        85, 320, CONFIG_SCREEN_W - 110, 110, 0xCBD5E1);
-    lv_obj_set_style_text_font(hint, &app_font_22, 0);
-    add_left_return_hotspot(page);
-    enable_screen_right_return(page);
-}
-
 static void apply_brightness(int value, bool commit)
 {
     value = LV_CLAMP(BRIGHTNESS_MIN, value, BRIGHTNESS_MAX);
@@ -2109,8 +2065,8 @@ static void gyro_link_update(lv_timer_t *timer)
     qmi_diag_get(&d);
     lv_label_set_text(gyro_link_status_label, d.connected ? "QMI8658  OK" : "QMI8658  OFFLINE");
     char buf[240];
-    snprintf(buf,sizeof(buf),"Accel (g)\n%+.2f  %+.2f  %+.2f\nGyro (deg/s)\n%+.1f  %+.1f  %+.1f\nBias %s   Fusion %s\nSamples %lu",
-        d.a[0],d.a[1],d.a[2],d.g[0],d.g[1],d.g[2],d.bias_ready?"OK":"WAIT",d.fusion_enabled?"ON":"OFF",(unsigned long)d.sample_count);
+    snprintf(buf,sizeof(buf),"Accel (g)\n%+.2f  %+.2f  %+.2f\nGyro (deg/s)\n%+.1f  %+.1f  %+.1f\nBias %s\nSamples %lu",
+        d.a[0],d.a[1],d.a[2],d.g[0],d.g[1],d.g[2],d.bias_ready?"OK":"WAIT",(unsigned long)d.sample_count);
     lv_label_set_text(gyro_link_data_label,buf);
     lv_label_set_text(gyro_link_log_label,d.bias_ready ? "Hold here to reset mounting" : "Keep upright and still");
 }
@@ -2155,99 +2111,6 @@ static void gyro_link_screen_init(void)
     lv_obj_add_flag(gyro_link_log_label,LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(gyro_link_log_label,reset_mount,LV_EVENT_LONG_PRESSED,NULL);
     lv_obj_add_event_cb(gyro_link_screen, gyro_link_screen_event, LV_EVENT_ALL, NULL);
-}
-
-/* ---------- Manual IMU recording (continues after leaving this page) ---------- */
-
-static void gyro_record_update(lv_timer_t * timer)
-{
-    (void)timer;
-    const FlightRecorderStatus s = flight_recorder_status();
-    qmi_diag_t d;
-    qmi_diag_get(&d);
-    const bool fresh = d.initialized && d.connected && s.sample_age_ms <= 1000;
-    const i18n_text_id_t state = s.task_error ? I18N_TRACK_TASK_ERROR :
-        s.stopping ? I18N_IMU_SAVING :
-        s.requested ? (!fresh ? I18N_IMU_WAIT_SENSOR : s.running ? I18N_TRACK_RECORDING : I18N_IMU_WAIT_SD) :
-        s.write_errors ? I18N_IMU_STOP_ERROR : I18N_TRACK_STOPPED;
-    lv_label_set_text_fmt(gyro_record_status_label, i18n_get(I18N_IMU_STATUS_FMT),
-        i18n_get(state), (unsigned long)s.elapsed_s, (unsigned long)s.written,
-        (unsigned long)s.dropped, (unsigned long)s.write_errors);
-    /* Show the sampler's mode, not just the saved menu selection.  A log
-     * labelled as an ON test can otherwise contain only fusion=0 samples. */
-    attitude_angles_t angles;
-    const bool attitude_valid = attitude_get_angles(&angles);
-    const bool mode_valid = d.initialized && d.connected && d.sample_count != 0 && attitude_valid;
-    const bool wanted = config_save_get(CONFIG_SAVE_ATTITUDE_FUSION) == ATTITUDE_FUSION_ON;
-    const char * mode = !mode_valid ? "WAIT" : d.fusion_enabled ? "ON" : "OFF";
-    char angle_text[56];
-    if(attitude_valid) snprintf(angle_text, sizeof(angle_text), "P %+.1f deg | R %+.1f deg",
-        (double)angles.pitch, (double)angles.roll);
-    else snprintf(angle_text, sizeof(angle_text), "P -- | R -- (no fresh attitude)");
-    lv_label_set_text_fmt(gyro_record_details_label,
-        "FUSION actual %s | set %s\n%s\nBIAS %s | REST %s\n%s",
-        mode, wanted ? "ON" : "OFF", angle_text,
-        d.bias_ready ? "READY" : "WAIT", d.rest_confirmed ? "YES" : "NO",
-        s.filename[0] ? s.filename : "/sdcard/flight-log/imu-xxxx.csv");
-    lv_obj_set_style_text_color(gyro_record_details_label,
-        lv_color_hex(!mode_valid || d.fusion_enabled != wanted ? LINK_DIAG_COLOR_WARN : LINK_DIAG_COLOR_TEXT), 0);
-    lv_label_set_text(gyro_record_button_label, i18n_get(s.requested ? I18N_TRACK_STOP : I18N_TRACK_START));
-    if(s.stopping || s.task_error) lv_obj_add_state(gyro_record_button, LV_STATE_DISABLED);
-    else lv_obj_remove_state(gyro_record_button, LV_STATE_DISABLED);
-}
-
-static void gyro_record_toggle(void)
-{
-    const FlightRecorderStatus s = flight_recorder_status();
-    if(s.stopping || s.task_error) return;
-    if(s.requested) flight_recorder_stop();
-    else if(!flight_recorder_start()) return;
-    gyro_record_update(NULL);
-    audio_beep_play();
-}
-
-static void gyro_record_click(lv_event_t * e)
-{
-    if(lv_event_get_code(e) == LV_EVENT_CLICKED) gyro_record_toggle();
-}
-
-static void gyro_record_event(lv_event_t * e)
-{
-    if(!diag_screen_event_is_self(e)) return;
-    const lv_event_code_t code = lv_event_get_code(e);
-    if(code == LV_EVENT_SCREEN_LOADED) {
-        
-        gyro_record_update(NULL);
-        if(!gyro_record_timer) gyro_record_timer = lv_timer_create(gyro_record_update, 250, NULL);
-    }
-    else if(code == LV_EVENT_SCREEN_UNLOADED || code == LV_EVENT_DELETE) {
-        if(gyro_record_timer) { lv_timer_delete(gyro_record_timer); gyro_record_timer = NULL; }
-    }
-}
-
-static void gyro_record_screen_init(void)
-{
-    lv_obj_t * page = create_page_shell(&gyro_record_screen);
-    create_calibration_text(page, i18n_get(I18N_MENU_GYRO_RECORD),
-        80, 24, CONFIG_SCREEN_W - 120, 40, 0xFFFFFF);
-    gyro_record_status_label = create_calibration_text(page, "",
-        90, 84, CONFIG_SCREEN_W - 110, 140, 0x38BDF8);
-    lv_obj_set_style_text_font(gyro_record_status_label, &app_font_22, 0);
-    gyro_record_details_label = create_diag_label(page, 230, 72, &lv_font_montserrat_14, LINK_DIAG_COLOR_TEXT);
-    lv_obj_t * hint = create_calibration_text(page, i18n_get(I18N_IMU_HINT),
-        90, 306, CONFIG_SCREEN_W - 110, 90, 0xCBD5E1);
-    lv_obj_set_style_text_font(hint, &app_font_22, 0);
-    gyro_record_button = lv_button_create(page);
-    lv_obj_set_pos(gyro_record_button, 100, 408);
-    lv_obj_set_size(gyro_record_button, CONFIG_SCREEN_W - 160, 52);
-    gyro_record_button_label = create_label(gyro_record_button, "", 0xFFFFFF);
-    lv_obj_set_style_text_font(gyro_record_button_label, &app_font_22, 0);
-    lv_obj_add_event_cb(gyro_record_button, gyro_record_click, LV_EVENT_CLICKED, NULL);
-    add_left_return_hotspot(page);
-    enable_screen_right_return(page);
-    lv_obj_remove_flag(gyro_record_button, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_add_event_cb(gyro_record_screen, gyro_record_event, LV_EVENT_ALL, NULL);
-    gyro_record_update(NULL);
 }
 
 /* Heading, alarm and GPX settings use the same immediate-save convention as
@@ -3006,7 +2869,6 @@ void configlvgl_button_prev(void)
 void configlvgl_button_confirm(void)
 {
     if(active_config_screen == CONFIG_ACTIVE_OBD_LINK) { obd_toggle(NULL); return; }
-    if(active_config_screen == CONFIG_ACTIVE_GYRO_RECORD) { gyro_record_toggle(); return; }
     if(active_config_screen == CONFIG_ACTIVE_SD_BROWSER) { sd_browser_ui_confirm(); return; }
     if(active_config_screen == CONFIG_ACTIVE_MAIN) {
         audio_beep_play();
@@ -3053,7 +2915,6 @@ void configlvgl_ui_init(void)
     screen_setting_screen_init();
     
     attitude_zero_screen_init();
-    attitude_fusion_screen_init();
     fps_display_screen_init();
     battery_display_screen_init();
     brightness_screen_init();
@@ -3065,7 +2926,6 @@ void configlvgl_ui_init(void)
     pages_screen_init();
     track_screen_init();
     gps_link_screen_init();
-    gyro_record_screen_init();
     
     alarm_screen_init();
     
@@ -3090,13 +2950,11 @@ static void refresh_language_async(void * user_data)
     lv_obj_t * old_brightness_screen = brightness_screen;
     lv_obj_t * old_rotation_screen = rotation_screen;
     lv_obj_t * old_theme_screen = theme_screen;
-    lv_obj_t * old_attitude_fusion_screen = attitude_fusion_screen;
     lv_obj_t * old_gyro_link_screen = gyro_link_screen;
     lv_obj_t *old_source=source_screen, *old_pages=pages_screen;
     lv_obj_t * old_heading_screen = heading_screen;
     lv_obj_t * old_track_screen = track_screen;
     lv_obj_t * old_gps_link_screen = gps_link_screen;
-    lv_obj_t * old_gyro_record_screen = gyro_record_screen;
     lv_obj_t *old_alerts[GROUP_COUNT];
     memcpy(old_alerts,alarm_pages,sizeof old_alerts);
     lv_obj_t * old_sd_browser_screen = sd_browser_screen;
@@ -3109,7 +2967,6 @@ static void refresh_language_async(void * user_data)
     screen_setting_screen_init();
     
     attitude_zero_screen_init();
-    attitude_fusion_screen_init();
     fps_display_screen_init();
     battery_display_screen_init();
     brightness_screen_init();
@@ -3121,7 +2978,6 @@ static void refresh_language_async(void * user_data)
     pages_screen_init();
     track_screen_init();
     gps_link_screen_init();
-    gyro_record_screen_init();
     
     alarm_screen_init();
     
@@ -3142,14 +2998,12 @@ static void refresh_language_async(void * user_data)
     lv_obj_delete(old_brightness_screen);
     lv_obj_delete(old_rotation_screen);
     lv_obj_delete(old_theme_screen);
-    lv_obj_delete(old_attitude_fusion_screen);
     lv_obj_delete(old_gyro_link_screen);
     lv_obj_delete(old_heading_screen);
     lv_obj_delete(old_source);
     lv_obj_delete(old_pages);
     lv_obj_delete(old_track_screen);
     lv_obj_delete(old_gps_link_screen);
-    lv_obj_delete(old_gyro_record_screen);
     
     for(int g=0;g<GROUP_COUNT;g++) lv_obj_delete(old_alerts[g]);
     

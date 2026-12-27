@@ -17,7 +17,6 @@ typedef enum {
     CONFIG_SAVE_BEEP_ENABLE,
     CONFIG_SAVE_BEEP_VOLUME,
     CONFIG_SAVE_FPS_DISPLAY,
-    CONFIG_SAVE_ATTITUDE_FUSION,
     CONFIG_SAVE_SPEED_RANGE,
     CONFIG_SAVE_HEADING_SOURCE,
     CONFIG_SAVE_PITCH_LIMIT,
@@ -84,16 +83,6 @@ typedef enum {
     BATTERY_DISPLAY_OFF = 1
 } config_battery_display_t;
 
-/*
- * 姿态融合：开启后使用陀螺仪积分、运动保护和静止校准；
- * 关闭只用加速度向量计算静态倾角，车辆加速度会干扰角度。
- * GPS 不再覆盖此开关。取值顺序与菜单选项顺序一致。
- */
-typedef enum {
-    ATTITUDE_FUSION_ON = 0,
-    ATTITUDE_FUSION_OFF = 1
-} config_attitude_fusion_t;
-
 #define CONFIG_PRESSURE_DEFAULT_HPA 1013U
 #define CONFIG_PRESSURE_MIN_HPA 800U
 #define CONFIG_PRESSURE_MAX_HPA 1200U
@@ -102,7 +91,6 @@ typedef enum {
 #define CONFIG_BEEP_VOLUME_MIN 0U
 #define CONFIG_BEEP_VOLUME_MAX 100U
 #define CONFIG_FPS_DISPLAY_DEFAULT FPS_DISPLAY_OFF
-#define CONFIG_ATTITUDE_FUSION_DEFAULT ATTITUDE_FUSION_ON
 #define CONFIG_SPEED_RANGE_DEFAULT SPEED_RANGE_240
 
 extern uint8_t config_speed_unit;
@@ -112,7 +100,6 @@ extern uint8_t config_altitude_source;
 extern uint8_t config_beep_enable;
 extern uint8_t config_beep_volume;
 extern uint8_t config_fps_display;
-extern uint8_t config_attitude_fusion;
 extern uint8_t config_speed_range;
 extern uint32_t config_pressure_hpa;
 

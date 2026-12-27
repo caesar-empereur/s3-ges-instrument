@@ -51,7 +51,6 @@ static const char * const config_keys[CONFIG_SAVE_ITEM_COUNT] = {
     "beep_en",
     "beep_vol",
     "fps_disp",
-    "att_fusion",
     "speed_range",
     "heading_src", "pitch_limit", "roll_limit", "track_mode", "track_interval",
     "alarm_enable",
@@ -73,7 +72,6 @@ static const char * const config_names[CONFIG_SAVE_ITEM_COUNT] = {
     "beep_enable",
     "beep_volume",
     "fps_display",
-    "attitude_fusion",
     "speed_range",
     "heading_source", "pitch_limit", "roll_limit", "track_mode", "track_interval",
     "alarm_enable",
@@ -96,7 +94,6 @@ uint8_t config_beep_volume = CONFIG_BEEP_VOLUME_DEFAULT;
 uint8_t config_fps_display = CONFIG_FPS_DISPLAY_DEFAULT;
 static uint8_t display_brightness = 75;
 static uint8_t battery_display = BATTERY_DISPLAY_ON;
-uint8_t config_attitude_fusion = CONFIG_ATTITUDE_FUSION_DEFAULT;
 uint8_t config_speed_range = CONFIG_SPEED_RANGE_DEFAULT;
 static uint8_t heading_source = HEADING_MAGNETIC;
 static uint8_t slope_enable = 1, slope_pitch = 20, slope_roll = 20;
@@ -141,8 +138,6 @@ static uint8_t * config_value_ptr(config_save_item_t item)
         case CONFIG_SAVE_MENU_THEME: return &menu_theme;
         case CONFIG_SAVE_BATTERY_DISPLAY:
             return &battery_display;
-        case CONFIG_SAVE_ATTITUDE_FUSION:
-            return &config_attitude_fusion;
         case CONFIG_SAVE_SPEED_RANGE:
             return &config_speed_range;
         case CONFIG_SAVE_HEADING_SOURCE: return &heading_source;
@@ -193,7 +188,6 @@ static bool config_value_is_valid(config_save_item_t item, uint8_t value)
         case CONFIG_SAVE_BEEP_ENABLE:
         case CONFIG_SAVE_FPS_DISPLAY:
         case CONFIG_SAVE_BATTERY_DISPLAY:
-        case CONFIG_SAVE_ATTITUDE_FUSION:
             return value <= 1;
         case CONFIG_SAVE_SPEED_RANGE:
             return value <= SPEED_RANGE_960;
@@ -318,7 +312,6 @@ void config_save_print_all(void)
     ESP_LOGI(TAG, "Effective beep_volume=%u", (unsigned)config_beep_volume);
     ESP_LOGI(TAG, "Effective fps_display=%u (0=on, 1=off)", (unsigned)config_fps_display);
     ESP_LOGI(TAG, "Effective battery_display=%u (0=on, 1=off)", (unsigned)battery_display);
-    ESP_LOGI(TAG, "Effective attitude_fusion=%u (0=on, 1=off)", (unsigned)config_attitude_fusion);
     ESP_LOGI(TAG, "Effective speed_range=%u (0=240, 1=480, 2=960)", (unsigned)config_speed_range);
     ESP_LOGI(TAG, "Effective sea_level_pressure=%lu hPa", (unsigned long)config_pressure_hpa);
 

@@ -53,9 +53,6 @@ FPS_DISPLAY_ON,"开启","On"
 FPS_DISPLAY_OFF,"不开启","Off"
 MENU_GYRO_LINK,"陀螺仪连接","Gyro Link"
 MENU_GPS_LINK,"GPS连接","GPS Link"
-MENU_ATTITUDE_FUSION,"姿态融合","Attitude Fusion"
-ATTITUDE_FUSION_ON,"开启","On"
-ATTITUDE_FUSION_OFF,"关闭","Off"
 BRAND_NAME_CN,"泰莎光电","泰莎光电"
 MENU_HEADING_DISPLAY,"航向显示","Heading Display"
 HEADING_GPS,"GPS航向","GPS Course"
@@ -121,26 +118,6 @@ SD_FILE_SIZE_FMT,"文件大小：%s","File size: %s"
 SD_CLOSE,"关闭","Close"
 SD_PATH_TOO_LONG,"目录路径过长，无法进入","Folder path is too long"
 BATTERY_SHUTDOWN_SOON,"即将关机","Shutting down soon"
-MENU_GYRO_RECORD,"陀螺仪录制","IMU Recording"
-IMU_SAVING,"正在保存，请稍候","Saving, please wait"
-IMU_WAIT_SENSOR,"等待传感器数据","Waiting for sensor"
-IMU_WAIT_SD,"等待写卡，检查SD卡","Waiting for SD card"
-IMU_STOP_ERROR,"已停止，请检查写卡错误","Stopped, check write errors"
-IMU_STATUS_FMT,"%s
-%lu秒 | %lu条
-丢弃 %lu | 错误 %lu","%s
-%lus | %lu rows
-Dropped %lu | Errors %lu"
-IMU_HINT,"退出页面继续录制
-测试结束后停止录制
-保存完成后再关机","Keeps recording off this page
-Stop after testing
-Wait for save before power off"
-FUSION_VEHICLE_HINT,"车辆行驶请开启融合
-关闭仅用于静态倾角
-开机请保持静止至少3秒","Enable fusion for driving
-Off measures static tilt only
-Keep still for 3s at startup"
 MENU_SETTINGS,"设置","Settings"
 MENU_SYSTEM,"系统设置","System"
 MENU_INSTRUMENTS,"仪表设置","Instruments"

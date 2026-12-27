@@ -69,8 +69,7 @@ struct TiltGravity {
         return gravity;
     }
 };
-// A separate gravity estimate prevents the horizon's automatic re-levelling
-// from cancelling a sustained turn or braking event.
+// The G meter tracks gravity separately from the accelerometer-only horizon.
 struct GForce {
     Vec up{}, filtered{};
     unsigned rotation=4;
@@ -95,7 +94,8 @@ struct GForce {
         return {filtered.y,filtered.x,0};
     }
 };
-struct Filter {
+// Gyro integration is used for relative heading, never for displayed tilt.
+struct GyroHeading {
     float w=1,x=0,y=0,z=0;
     constexpr void align(Vec a) {
         float r=atan2f(a.y,a.z)*.5f;
@@ -104,9 +104,8 @@ struct Filter {
         y=cosf(r)*sinf(p); z=-sinf(r)*sinf(p);
     }
     constexpr Vec up() const {return {2*(x*z-w*y),2*(w*x+y*z),1-2*(x*x+y*y)};}
-    constexpr void update(Vec a,Vec gyro,float dt,float kp) {
+    constexpr void update(Vec gyro,float dt) {
         Vec rate=gyro*rad;
-        if(kp>0 && a.norm()>.1f) rate=rate+a.cross(up())*(kp/a.norm());
         Vec q={x,y,z};
         Vec dq=(rate*w+q.cross(rate))*(.5f*dt);
         w-=.5f*dt*q.dot(rate);
@@ -114,11 +113,19 @@ struct Filter {
         float k=1/sqrtf(w*w+x*x+y*y+z*z);
         w*=k; x*=k; y*=k; z*=k;
     }
-    constexpr Vec angles(Vec a,bool fusion,unsigned turns=0) const {
-        Vec g=screen_gravity(fusion?up():a,turns);
-        // Horizon rotates opposite to the instrument. Heading increases clockwise.
-        return {-atan2f(g.y,g.z)/rad,atan2f(g.x,hypotf(g.y,g.z))/rad,
-                -atan2f(2*(w*z+x*y),1-2*(y*y+z*z))/rad};
+    constexpr float yaw() const {
+        return -atan2f(2*(w*z+x*y),1-2*(y*y+z*z))/rad;
+    }
+    constexpr void level(Vec a) {
+        float half=-yaw()*rad*.5f;
+        align(a);
+        GyroHeading q=*this;
+        float c=cosf(half),s=sinf(half);
+        *this={c*q.w-s*q.z,c*q.x-s*q.y,c*q.y+s*q.x,c*q.z+s*q.w};
+    }
+    constexpr Vec angles(Vec acc,unsigned turns=0) const {
+        Vec g=screen_gravity(acc,turns);
+        return {-atan2f(g.y,g.z)/rad,atan2f(g.x,hypotf(g.y,g.z))/rad,yaw()};
     }
 };
 }

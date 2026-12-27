@@ -14,7 +14,7 @@ for line in (src/'zh/run.log').read_text(encoding='utf-8').splitlines():
   _,c,i,t=line.split(' ',3)
   titles[int(c),int(i)]=t
 assert len(titles)==27
-fixed=dict(vin='车辆VIN码',boot_logo='品牌启动',boot_progress='系统初始化',imu='IMU航向_135度',alarm='车辆检测_超速与转速报警',pan='Z17_平移地图',file='SD卡文件详情',online_1='Wi-Fi已连接',online_2='蓝牙已连接',password='Wi-Fi密码输入',pause='OBD检测暂停',rec_1='陀螺仪录制中',rec_2='轨迹记录中',plug='接入电源',power='关机进度',warn_1='低电量提醒',warn_2='即将关机')
+fixed=dict(vin='车辆VIN码',boot_logo='品牌启动',boot_progress='系统初始化',imu='IMU航向_135度',alarm='车辆检测_超速与转速报警',pan='Z17_平移地图',file='SD卡文件详情',online_1='Wi-Fi已连接',online_2='蓝牙已连接',password='Wi-Fi密码输入',pause='OBD检测暂停',rec_1='轨迹记录中',plug='接入电源',power='关机进度',warn_1='低电量提醒',warn_2='即将关机')
 dials={6:'时速表',9:'转速表',10:'车道仪表',11:'行车信息',12:'车辆检测'}
 def label(key):
  k=key[3:]
@@ -42,7 +42,7 @@ def label(key):
 chosen=set("""01_boot_logo 01_boot_progress 02_att_8_1 02_att_2_1 02_compass_068 02_gps_3
 03_dash_06_0_0_0 03_dash_06_0_0_2 03_dash_06_0_0_4 03_dash_09_0_1_0 03_dash_09_0_1_2 03_dash_09_0_1_4
 03_dash_10_0_0_2 03_dash_11_0_0_0 03_dash_12_0_0_0 04_picker_06_2 05_map_08 05_map_12 05_map_16
-06_main_04 07_list_05_03 08_config_01_04 08_config_02_03 08_config_03_05 08_config_04_03 08_config_05_01 08_config_05_04 08_config_05_05 08_config_06_03 09_rec_2""".split())
+06_main_04 07_list_05_03 08_config_01_04 08_config_02_03 08_config_03_05 08_config_04_03 08_config_05_01 08_config_05_03 08_config_05_04 08_config_06_02 09_rec_1""".split())
 rows=[];seen=set()
 for lang in ['zh','en']:
  for key in sorted((src/lang/'run.log').read_text(encoding='utf-8').splitlines()):
@@ -74,7 +74,6 @@ note="""ESP32-S3 仪表软件界面截图
 数据与说明
 GPS、姿态、OBD、系统负载、无线设备、电池与存储等为演示输入，不代表实测。示例定位在深圳。时速表量程为 240、480、960 km/h，转速表量程为 7000 RPM。取样为 0%%、25%%、50%%、75%%、100%%。程序按百转取整，因此 1750 和 5250 RPM 在数字区显示为 1800 和 5300。车道仪表无固定表盘上限，示例为 0 至 160 km/h。
 离线地图使用本机 shenzhen-0-17 和 quanguo-11 瓦片。Z0 至 Z3 受世界边界和本地覆盖范围影响存在留白。优先选用 Z4 至 Z17。底图属于外部素材，请在使用前核对来源及署名。
-“姿态融合”页面提示与选项存在重叠，部分英文长标题可能被裁切。截图按原界面保留，精选包未收录该页。
 """%len(rows)
 (out/'采集说明.txt').write_text(note,encoding='utf-8-sig')
 with (out/'截图清单.csv').open('w',encoding='utf-8-sig',newline='') as f:

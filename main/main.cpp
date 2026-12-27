@@ -9,7 +9,6 @@
 #include "gps/zhongkewei-gps.h"
 #include "gps/track-recorder.h"
 #include "button/button.h"
-#include "gyro/flight-recorder.h"
 #include "configui/config-save.h"
 #include "configui/configlvgl.h"
 #include "refresh/refresh-data.h"
@@ -130,7 +129,6 @@ void setup() {
     compass_lvgl_get_canvas();
     battery_init();
     battery_ui_init();
-    flight_recorder_init();
     qmi_start();
     audio_init();
     configlvgl_ui_init();
@@ -194,13 +192,12 @@ static bool power_animation_tick() {
         beeper_page(0,{},VOICE_NONE,true);
         if(config_save_get(CONFIG_SAVE_OFF_SOUND)) beeper_system(VOICE_OFF);
 #endif
-        if(critical) flight_recorder_stop();
     }
     automatic = critical;
     const uint32_t elapsed = critical ? millis() - started : pressed;
     const uint16_t degrees = elapsed >= duration ? 360 : elapsed * 360 / duration;
     display_power_animation(true, degrees);
-    if(critical && elapsed >= duration && (!flight_recorder_status().stopping || elapsed >= 2450)) {
+    if(critical && elapsed >= duration) {
         battery_shutdown_if_critical();
         delay(100);
     }

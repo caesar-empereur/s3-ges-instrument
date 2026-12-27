@@ -21,11 +21,8 @@ battery_status_t battery_get_status(void){if(batmode)return (battery_status_t){B
 bool attitude_get_angles(attitude_angles_t *a){*a=(attitude_angles_t){2.5,-1.3,68};return true;}
 bool attitude_zero_current(void){return true;}
 bool qmi_remount(void){return true;}
-void qmi_diag_get(qmi_diag_t *d){*d=(qmi_diag_t){true,true,true,true,true,{0.02,0.04,0.999},{0.2,-0.1,0.1},32.6,35680};}
+void qmi_diag_get(qmi_diag_t *d){*d=(qmi_diag_t){true,true,true,{0.02,0.04,0.999},{0.2,-0.1,0.1},32.6,35680};}
 static bool recording,online;
-bool flight_recorder_start(void){return recording=true;}
-void flight_recorder_stop(void){recording=false;}
-FlightRecorderStatus flight_recorder_status(void){return recording?(FlightRecorderStatus){true,false,true,false,125,3,12500,0,0,"/flight/imu_001.csv"}:(FlightRecorderStatus){0};}
 bool track_recorder_manual_active(void){return recording;}
 void track_recorder_set_manual(bool b){recording=b;}
 track_status_t track_recorder_status(void){return recording?(track_status_t){TRACK_RECORDING,3,125,"track_001.gpx"}:(track_status_t){0};}
@@ -65,9 +62,9 @@ void menus(void){
        if(c==0 && i==3){for(int q=0;q<2;q++){cpu_samples[q].ticks+=100;cpu_samples[q].busy+=q?36:18;}status_update(status_timer);}
        shot("08_config_%02d_%02d",c+1,i+1);
        if(c==0 && (i==1 || i==2)){online=true;settle(300);shot("09_online_%d",i);online=false;settle(300);}
-       if(c==4 && i==4){obd_toggle(NULL);settle(100);shot("09_pause");}
-       if(c==5 && i==2){for(int k=0;k<4;k++)sd_browser_ui_move(1);sd_browser_ui_confirm();settle(200);shot("09_file");}
-       if(c==5 && i<2){recording=true;settle(1300);shot("09_rec_%d",i+1);recording=false;}
+       if(c==4 && i==3){obd_toggle(NULL);settle(100);shot("09_pause");}
+       if(c==5 && i==1){for(int k=0;k<4;k++)sd_browser_ui_move(1);sd_browser_ui_confirm();settle(200);shot("09_file");}
+       if(c==5 && i==0){recording=true;settle(1300);shot("09_rec_%d",i+1);recording=false;}
        if(c==0 && i==1){extern void password(void);password();settle(250);shot("09_password");}
        lv_screen_load(config_main_screen);show_menu_level(c);
     }
