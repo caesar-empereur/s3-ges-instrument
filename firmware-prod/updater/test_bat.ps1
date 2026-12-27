@@ -14,6 +14,7 @@ public class MockRom : S3Rom {
     public MockRom():base(null) {}
     byte[] flash=new byte[16<<20], info=new byte[20];
     int start,end,next,sent,commands;
+    bool interrupt;
     static void Assert(bool ok) { if(!ok) throw new Exception("ROM test failed"); }
     protected override byte[] Send(byte op,byte[] b,byte checksum) {
         commands++;
@@ -32,6 +33,10 @@ public class MockRom : S3Rom {
             Assert(checksum==239);
             Array.Copy(b,16,flash,next,1024);
             next+=1024; sent+=1024;
+            if(interrupt && next==0x61800) {
+                interrupt=false;
+                throw new IOException("lost ACK");
+            }
         }
         return null;
     }
@@ -47,12 +52,24 @@ public class MockRom : S3Rom {
         try { WriteImage(image); } catch(InvalidDataException) { rejected=true; }
         Assert(rejected && commands==4);
         image[20]^=1;
+        interrupt=true;
+        try { WriteImage(image); throw new Exception("Missing interruption"); }
+        catch(IOException) { Assert(Address==0x61400); }
+        CheckChip();
         WriteImage(image);
+        Assert(sent==ExpectedBytes(image)+0x1800);
         Assert(start==0 && sent>0 && sent<image.Length);
         for(int i=0;i<image.Length;i++) Assert(flash[i]==image[i]);
         Assert(BitConverter.ToString(Packet(3,new byte[]{192,219},239))==
             "C0-00-03-02-00-EF-00-00-00-DB-DC-DB-DD-C0");
-        Console.WriteLine("PASS: {0} bytes written, full image matched",sent);
+        Console.WriteLine("PASS: {0} bytes including retry, full image matched",sent);
+    }
+    static int ExpectedBytes(byte[] image) {
+        int size=0;
+        for(int offset=0;offset<image.Length;offset+=4096)
+            for(int i=offset;i<offset+4096;i++)
+                if(image[i]!=255) { size+=4096; break; }
+        return size;
     }
 }
 '@)

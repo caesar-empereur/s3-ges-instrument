@@ -27,7 +27,7 @@ using System.Collections.Generic;
 
 public class S3Rom {
     const int Size=16<<20, Sector=4096, Block=1024, Meta=0x17000;
-    readonly SerialPort port;
+    SerialPort port;
     public S3Rom(SerialPort link) { port=link; }
     static void Require(bool ok,string message) {
         if (!ok) throw new InvalidDataException(message);
@@ -99,14 +99,17 @@ public class S3Rom {
     }
     public void Connect() {
         port.WriteTimeout=5000;
-        port.RtsEnable=false; port.DtrEnable=false; Thread.Sleep(100);
-        port.DtrEnable=true; port.RtsEnable=false; Thread.Sleep(100);
-        port.RtsEnable=true; port.DtrEnable=false; port.RtsEnable=true; Thread.Sleep(100);
-        port.DtrEnable=false; port.RtsEnable=false; Thread.Sleep(150);
         byte[] sync=new byte[36];
         sync[0]=7; sync[1]=7; sync[2]=18; sync[3]=32;
         for(int i=4;i<36;i++) sync[i]=0x55;
         for(int n=0;n<7;n++) {
+            // Preserve a manual BOOT + RESET session. Reset only if initial SYNC times out.
+            if(n==1) {
+                port.RtsEnable=false; port.DtrEnable=false; Thread.Sleep(100);
+                port.DtrEnable=true; port.RtsEnable=false; Thread.Sleep(100);
+                port.RtsEnable=true; port.DtrEnable=false; port.RtsEnable=true; Thread.Sleep(100);
+                port.DtrEnable=false; port.RtsEnable=false; Thread.Sleep(150);
+            }
             port.DiscardInBuffer();
             try { Send(8,sync); break; }
             catch(TimeoutException) { if(n==6) throw new TimeoutException("无法同步，请检查 USB 连接和下载模式。"); }
@@ -125,8 +128,18 @@ public class S3Rom {
         for(int i=pos;i<pos+Sector;i++) if(image[i]!=255) return false;
         return true;
     }
+    int completed;
+    string activeBuild;
+    public int Address { get; private set; }
+    public void Reconnect(SerialPort link) {
+        port=link;
+        Connect();
+    }
     public void WriteImage(byte[] image) {
-        Verify(image);
+        string build=Verify(image);
+        if(activeBuild==null) activeBuild=build;
+        Require(activeBuild==build,"固件已变化，请重新开始。");
+        int index=0;
         var runs=new List<int[]>();
         int total=0,sent=0;
         for(int start=0,end;start<Size;start=end) {
@@ -140,18 +153,30 @@ public class S3Rom {
         // Erase blank runs without sending FF, then write data and finally bootloader.
         for(int pass=0;pass<3;pass++) foreach(int[] run in runs) {
             if(run[2]!=pass) continue;
-            int size=run[1]-run[0];
-            Send(2,Words(size,size/Block,Block,run[0],0));
-            if(pass==0) continue;
-            for(int pos=run[0];pos<run[1];pos+=Block) {
-                byte[] data=new byte[Block+16];
-                Words(Block,(pos-run[0])/Block,0,0).CopyTo(data,0);
-                Buffer.BlockCopy(image,pos,data,16,Block);
-                byte checksum=0xef;
-                for(int i=16;i<data.Length;i++) checksum^=data[i];
-                Send(3,data,checksum);
-                sent+=Block;
-                if(sent%65536==0 || sent==total) Console.Write("\r写入进度 {0:F1}%  ",sent*100.0/total);
+            // Each group has its own erase and sequence. Retry only whole groups.
+            int stride=pass==0 ? 1048576 : 65536;
+            for(int start=run[0];start<run[1];start+=stride) {
+                int size=Math.Min(stride,run[1]-start);
+                if(index++<completed) {
+                    if(pass!=0) sent+=size;
+                    continue;
+                }
+                Address=start;
+                Send(2,Words(size,size/Block,Block,start,0));
+                if(pass!=0) {
+                    for(int pos=start;pos<start+size;pos+=Block) {
+                        Address=pos;
+                        byte[] data=new byte[Block+16];
+                        Words(Block,(pos-start)/Block,0,0).CopyTo(data,0);
+                        Buffer.BlockCopy(image,pos,data,16,Block);
+                        byte checksum=0xef;
+                        for(int i=16;i<data.Length;i++) checksum^=data[i];
+                        Send(3,data,checksum);
+                    }
+                    sent+=size;
+                    Console.Write("\r写入进度 {0:F1}%  ",sent*100.0/total);
+                }
+                completed=index;
             }
         }
         Console.WriteLine();
@@ -249,6 +274,7 @@ if(!$target) { return }
 Write-Host '目标' $target.Port $target.Serial '请核对仪表型号与端口。'
 Write-Host '将更新程序、图片和语音，清空设置、配对及标定。写入期间请勿拔线或断电。'
 if((Read-Host '输入 Y 并回车开始更新，其他输入取消') -ne 'Y') { Write-Host '已取消，未写入设备。'; return }
+$written=$false
 $timer=[Diagnostics.Stopwatch]::StartNew()
 if(@(Get-Instruments | Where-Object { $_.Port -eq $target.Port -and $_.Serial -eq $target.Serial }).Count -ne 1) { throw '设备已变化，请重新选择。' }
 $link=New-Object IO.Ports.SerialPort($target.Port,115200)
@@ -258,10 +284,37 @@ try {
     $rom=[S3Rom]::new($link)
     $rom.Connect()
     Write-Host '[2/3] 正在更新整片固件…'
-    $rom.WriteImage($image)
+    for($retry=0;;$retry++) {
+        try {
+            $rom.WriteImage($image)
+            break
+        } catch {
+            $reason=$_.Exception.GetBaseException()
+            Write-Host
+            Write-Host ('写入中断，地址 0x{0:X8}，{1}' -f $rom.Address,$reason.Message)
+            if($retry -ge 3 -or ($reason -isnot [IO.IOException] -and $reason -isnot [TimeoutException])) { throw }
+            try { $link.Dispose() } catch {}
+            Write-Host '正在重新连接原仪表，请保持供电和 USB 连接。'
+            for($n=0;$n -lt 12;$n++) {
+                Start-Sleep -Milliseconds 500
+                $same=@(Get-Instruments | Where-Object Serial -eq $target.Serial)
+                if($same.Count -eq 1) { break }
+            }
+            if($same.Count -ne 1) { throw '未找到原仪表，已停止。' }
+            $link=New-Object IO.Ports.SerialPort($same[0].Port,115200)
+            $link.Open()
+            $rom.Reconnect($link)
+        }
+    }
     Write-Host '[3/3] 正在重启并确认版本和资源…'
+    $written=$true
     $rom.Restart()
+} catch {
+    if($written) { Write-Host '写入已完成，自动重启失败。请断开 USB，彻底关机后正常开机。'; throw }
+    Write-Host '未确认更新成功。若写入中断，屏幕可能暂时无显示。请彻底关机，按住 BOOT 接回 USB 并开机，松开 BOOT 后用同一固件重新运行。'
+    throw
 } finally { $link.Dispose() }
+Write-Host '已写完。若 45 秒后仍黑屏，请拔掉 USB，用电源键彻底关机，等 5 秒后不按 BOOT 正常开机。'
 Start-Sleep -Milliseconds 500
 for($i=0;$i -lt 15;$i++) {
     $found=@(Get-Instruments | Where-Object Serial -eq $target.Serial)
