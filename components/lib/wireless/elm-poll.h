@@ -5,7 +5,7 @@
 namespace obd {
 struct PollPlan {
     enum Mode { identify, closeBus, headers, automatic, search, start, protocol, probe, fast, paired, single } mode=identify;
-    unsigned errors=0, retries=0, delayMs=1;
+    unsigned errors=0, retries=0, delayMs=1, missing=0;
     bool protocolKnown=false;
     bool polling() const {return mode==fast || mode==paired || mode==single;}
     unsigned timeout() const {
@@ -75,13 +75,17 @@ struct PollPlan {
         }
         bool live=valid && !strncmp(cmd,"01",2);
         if(live){
-            errors=retries=0;
+            errors=retries=missing=0;
             if(!protocolKnown){mode=protocol;return;}
         }
         // Ignore missing optional PIDs, vendor-specific gear and voltage.
         if(!valid && (!strcmp(cmd,"010D") || !strcmp(cmd,"010C") || !strncmp(cmd,"010C0D",6))){
             bool busError=!reply || strstr(reply,"CAN ERROR") || strstr(reply,"UNABLE TO CONNECT");
             if(busError && ++errors>=3){restart();return;}
+            // A stale bus can return only NO DATA indefinitely. Give both
+            // single PIDs several turns after falling back from combined reads.
+            if(!combined() && reply && (strstr(reply,"NO DATA") || strstr(reply,"NODATA"))
+               && ++missing>=8){restart();return;}
         }
         if(!strcmp(cmd,"221E12")){
             if(valid){

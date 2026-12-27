@@ -94,6 +94,23 @@ int main(){
         p.complete("010D",true,"410D95",6000);
         p.complete("ATDP",false,protocol,6100);
         assert(p.mode==PollPlan::single && !strcmp(p.next(6200),"010D"));
+        for(unsigned i=0;i<12;i++){
+            p.complete("010D",false,"NO DATA",6300);
+            p.complete("010C",true,"410C1234",6400);
+            assert(p.mode==PollPlan::single && !p.missing);
+        }
+        for(unsigned i=0;i<8;i++){
+            p.complete("ATRV",true,"12.4V",6500);
+            p.complete("221E12",false,"NO DATA",6600);
+            p.complete("0105",false,"NO DATA",6700);
+            assert(p.mode==PollPlan::single);
+            p.complete(i%2?"010C":"010D",false,"010D\rNO DATA\r\r>",6800);
+        }
+        assert(p.mode==PollPlan::closeBus && p.delayMs==3000);
+        init(p);
+        p.complete("0100",false,"NO DATA",6900);
+        for(int i=0;i<8;i++) p.complete(i%2?"010C":"010D",false,"NODATA",7000);
+        assert(p.mode==PollPlan::closeBus && p.delayMs==10000);
     }
     init(plan);
     plan.complete("0100",false,"4100BE3EB813",40);
