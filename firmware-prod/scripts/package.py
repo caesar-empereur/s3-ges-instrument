@@ -12,7 +12,7 @@ from keys import ROOT, UPDATER, FLASH, FINGERPRINT
 sys.path.insert(0, str(UPDATER))
 from firmware import SIZE, META, MAGIC, CHECK, Release, require, digest
 
-BUILD = ROOT / "build"
+BUILD = ROOT.parent / "build" / "prod"
 OUT = ROOT / "customer"
 PLAIN = ROOT / "private/instrument-plain.bin"
 IMAGE = OUT / "instrument.bin"

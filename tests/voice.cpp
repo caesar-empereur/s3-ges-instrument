@@ -11,6 +11,12 @@ int main(){
     assert(flight(0,-55).id==VOICE_BANK && flight(0,55).id==VOICE_BANK);
     assert(flight(0,170).id==VOICE_INVERT && flight(0,-170).level==4);
     assert(flight(-85,150).id==VOICE_PULL);
+    for(int i=1;i<VOICE_COUNT;++i){
+        auto id=static_cast<voice_id_t>(i);
+        bool flight_warning=id==VOICE_PULL || id==VOICE_NOSE || id==VOICE_BANK || id==VOICE_INVERT;
+        assert(voice_uses_english(id,false)==flight_warning);
+        assert(voice_uses_english(id,true));
+    }
     assert(car(22,0).id==VOICE_UPHILL && car(-22,0).id==VOICE_DOWNHILL);
     assert(car(31,0).id==VOICE_PITCH && car(0,-170).id==VOICE_TILT);
     drive_range_t speed={120,200},rpm={3000,7000};

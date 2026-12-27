@@ -168,8 +168,9 @@ static void audio_worker(void *unused){
         playing=id || click_left || tick;
         if(id){
             if(ms==lead || (alarm && ms>lead && (ms-lead)%8000==0)){
-                reader=clip(id,r.english);
-                ESP_LOGI("voice","page=%d phrase=%d lang=%s level=%u",r.page,id,r.english?"EN":"ZH",r.alarm.level);
+                bool english=voice_uses_english(id,r.english);
+                reader=clip(id,english);
+                ESP_LOGI("voice","page=%d phrase=%d lang=%s level=%u",r.page,id,english?"EN":"ZH",r.alarm.level);
             }
             if(reader.n<reader.length) voice_frame(&reader,mono);
             else if(ms>=lead && !alarm){

@@ -18,10 +18,11 @@ PHRASES = [
     ('DOWNHILL', '注意下坡。', 'Steep downhill.'),
     ('TILT', '侧倾过大。', 'Excessive side tilt.'),
     ('PITCH', '俯仰角度过大。', 'Excessive pitch.'),
-    ('PULL', '拉起，拉起！', 'Pull up! Pull up!'),
-    ('NOSE', '机头过高！', 'Nose high!'),
-    ('BANK', '横滚角过大！', 'Bank angle! Bank angle!'),
-    ('INVERT', '警告！倒飞！', 'Warning! Inverted!'),
+    # English-only flight alerts share one recording across both language slots.
+    ('PULL', None, 'Pull up! Pull up!'),
+    ('NOSE', None, 'Nose high!'),
+    ('BANK', None, 'Bank angle!'),
+    ('INVERT', None, 'Mayday! Mayday!'),
     ('ONLINE', '在线地图。', 'Online map.'),
     ('OFFLINE', '离线地图。', 'Offline map.'),
     ('NOFIX', 'GPS 尚未定位。', 'No GPS fix.'),
@@ -35,6 +36,7 @@ $s=New-Object System.Speech.Synthesis.SpeechSynthesizer
 $i=0
 foreach($p in (Get-Content phrases.json -Raw -Encoding UTF8 | ConvertFrom-Json)){
     foreach($lang in 1,2){
+        if (!$p[$lang]) { $i++; continue }
         $s.SelectVoice(@('','Microsoft Huihui Desktop','Microsoft Zira Desktop')[$lang])
         $s.Rate=1
         $s.SetOutputToWaveFile((Join-Path (Get-Location) "$i.wav"))
@@ -54,7 +56,8 @@ with tempfile.TemporaryDirectory() as tmp:
     for idx, (key, zh, en) in enumerate(PHRASES):
         header.append(f'    VOICE_{key},')
         for lang in (0,1):
-            with wave.open(str(Path(tmp,f'{idx*2+lang}.wav'))) as w:
+            slot = lang if zh is not None else 1
+            with wave.open(str(Path(tmp,f'{idx*2+slot}.wav'))) as w:
                 assert w.getnchannels()==1 and w.getsampwidth()==2
                 samples=audioop.ratecv(w.readframes(w.getnframes()),2,1,w.getframerate(),12000,None)[0]
             voiced=[i for i in range(0,len(samples),240) if audioop.rms(samples[i:i+240],2)>90]

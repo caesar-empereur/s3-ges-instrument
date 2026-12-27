@@ -10,6 +10,12 @@ typedef struct {
     unsigned period_ms;
 } alert_t;
 
+static inline bool voice_uses_english(voice_id_t id, bool system_english)
+{
+    return system_english || id==VOICE_BANK || id==VOICE_NOSE ||
+           id==VOICE_PULL || id==VOICE_INVERT;
+}
+
 static inline alert_t angle_alert(bool car,float pitch,float roll,float p_limit,float r_limit)
 {
     alert_t none={VOICE_NONE,0,0};

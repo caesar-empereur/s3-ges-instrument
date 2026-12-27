@@ -26,7 +26,6 @@
 | config | 量产配置 sdkconfig.release、本机构建配置和密钥指纹 |
 | scripts | 加密打包、首次烧录及虚拟芯片测试源码 |
 | [updater](updater/README.md) | BAT 更新工具源码，双击或拖入 BIN，支持输入设备编号或 COM 端口 |
-| build | ESP-IDF 自动生成的量产构建缓存，包含明文代码 |
 
 ## 密钥和环境
 
@@ -34,9 +33,13 @@
 
 本机使用 ESP-IDF 5.5.3、esptool 4.12.0 和 16 MiB 原生 USB Serial/JTAG 仪表。不要使用普通 VS Code Flash 或明文镜像烧录量产板。
 
-## 两个 build 目录
+## 编译缓存和源码
 
-工程根目录的 build 用于日常开发。firmware-prod/build 是使用 config/sdkconfig.release 量产配置独立编译同一份源码得到的缓存，原先叫 build-release。这里保存明文引导程序、分区表、应用和资源等中间文件。factory.cmd 会用它们核对客户包和密钥。若清理了该目录，先重新双击 build.cmd。
+VS Code 和量产脚本都读取工程根目录的同一份源码。改完代码并保存后，直接双击 **build.cmd** 即可，不需要先在 VS Code 中编译，也不用复制文件或创建软链接。
+
+- 日常开发使用根目录的 `sdkconfig` 和 `build/`，保持明文开发配置。
+- 量产使用 `firmware-prod/config/sdkconfig.release` 和独立的本机配置，增量编译到根目录的 `build/prod/`。脚本从这里读取量产版引导程序、分区表、应用和资源，按地址加密打包。不能用 VS Code 的开发版产物替代。
+- Git 忽略整个根目录 `build/`。清理它也会清除量产缓存。**factory.cmd** 需要这份缓存核对密钥和客户镜像，清理后请先重新运行 **build.cmd**，这会根据当前源码重新生成客户包。已发版的镜像请另行归档。
 
 ## 固件布局
 - 0x0 引导程序、0x10000 分区表、0x20000 factory 程序按各自地址做硬件 XTS 加密。0x11000 的 NVS 保持未加密、初始全 FF。0x17000 空洞保存版本和 SHA-256 校验值。0xBA0000 的图片、语音为明文。编译进程序的字体、图标等常量随程序加密。
