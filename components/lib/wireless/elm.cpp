@@ -1,4 +1,5 @@
 #include "elm.h"
+#include "obd-ble.h"
 #include "elm-poll.h"
 #include "elm-trace.h"
 #include "bluetooth.h"
@@ -144,6 +145,7 @@ extern "C" void elm_diag_read(elm_link_t *link,elm_history_t *history){
     portEXIT_CRITICAL(&lock);
 }
 void elm_start(uint16_t c,const char *name){
+    if(!obd_ble::allowed(name)) return;
     if(!initialized){
         ble_npl_callout_init(&timer,nimble_port_get_dflt_eventq(),poll,nullptr);
         initialized=true;
@@ -176,6 +178,7 @@ void elm_stop(){
     publish();
 }
 void elm_receive(const ble_gap_event *e){
+    if(conn==BLE_HS_CONN_HANDLE_NONE) return;
     auto &n=e->notify_rx;
     if(n.conn_handle!=conn || n.attr_handle!=rx || !pending) return;
     for(auto *om=n.om;om;om=SLIST_NEXT(om,om_next)){
