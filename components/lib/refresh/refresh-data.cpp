@@ -88,12 +88,15 @@ volatile unsigned long start_time = 0;
 
 // Keep stable IDs for assets, audio and saved themes.
 static constexpr int gfx_pages[]={2,GES_TYPE_INCLINOMETER,7,4,5,11,10,9,6,13};
+// Keep the G meter's saved slot and renderer, but hide it from navigation and settings.
+static constexpr bool show_g_meter=false;
 static constexpr int page_count=sizeof(gfx_pages)/sizeof(*gfx_pages);
 static_assert(page_count==CONFIG_SAVE_ITEM_COUNT-CONFIG_SAVE_PAGE_FIRST);
 
 extern "C" bool gfx_page_available(int i){
     if(i<0 || i>=page_count) return false;
     int page=gfx_pages[i];
+    if(page==13 && !show_g_meter) return false;
     return !(REFRESH_LAYOUT_RECTANGLE && page==7) &&
            !(REFRESH_LAYOUT_STRIP && (page==4 || page==5));
 }

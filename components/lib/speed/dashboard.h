@@ -13,8 +13,9 @@ struct Frame {
     char field[9][16]{};
     unsigned alarm=0;
     obd::Gear gear=obd::Gear::unknown;
+    bool gpsOnly=false;
     bool operator==(const Frame &b)const{
-        return gear==b.gear && index==b.index && needle==b.needle && theme==b.theme && road==b.road && alarm==b.alarm &&
+        return gpsOnly==b.gpsOnly && gear==b.gear && index==b.index && needle==b.needle && theme==b.theme && road==b.road && alarm==b.alarm &&
             !memcmp(field,b.field,sizeof field);
     }
 };
@@ -22,7 +23,7 @@ inline bool vin_tap(int x,int y,int dx,int dy,int scroll){
     return abs(dx)<=20 && abs(dy)<=20 && x>=4 && x<156 && y+scroll>=324 && y+scroll<476;
 }
 inline Frame compose(int index,float speed,const obd::Sample &s,uint32_t now,time_t utc,
-                     int speed_limit=120,int rpm_limit=3000){
+                     int speed_limit=120,int rpm_limit=3000,bool gpsSpeed=false){
     using namespace obd;
     Frame f{index};
     auto value=[&](Metric i){return s.get(i,now);};
@@ -38,8 +39,11 @@ inline Frame compose(int index,float speed,const obd::Sample &s,uint32_t now,tim
         bool tach=index==3;
         float main=tach?rpm:speed;
         put(0,speed);
-        put(1,display_rpm);
-        f.gear=s.current_gear(now);
+        f.gpsOnly=index<3 && gpsSpeed;
+        if(!f.gpsOnly){
+            put(1,display_rpm);
+            f.gear=s.current_gear(now);
+        }
         if(index==4){
             put(2,temp);put(3,volts,1);put(4,value(Fuel));
         }else if(std::isfinite(main)){
@@ -133,9 +137,15 @@ inline void background(uint16_t *out,const uint16_t *base,const Frame &f,int x,i
 }
 inline void render_layers(uint16_t *out,const uint16_t *base,const uint8_t *assets,const Frame &f,
                    const Frame *prev=nullptr, Damage dirty=nullptr){
-    if(prev && (prev->index!=f.index || prev->theme!=f.theme)) prev=nullptr;
+    if(prev && (prev->index!=f.index || prev->theme!=f.theme || prev->gpsOnly!=f.gpsOnly)) prev=nullptr;
     if(!prev){
         if(out!=base) background(out,base,f,0,0,480,480);
+        // The shipped dial bitmap includes the RPM caption at (240,359).
+        // Extend the adjacent background across it without changing the asset partition.
+        if(f.gpsOnly){
+            for(int y=348;y<370;y++)
+                std::fill_n(out+y*480+216,48,base[y*480+215]);
+        }
         if(dirty) dirty(0,0,479,479);
     }
     auto restore=[&](int x,int y,int w,int h){
@@ -192,7 +202,7 @@ inline void render_layers(uint16_t *out,const uint16_t *base,const uint8_t *asse
             }
         }
     };
-    if(f.index<=4 && (!prev || f.gear!=prev->gear)){
+    if(!f.gpsOnly && f.index<=4 && (!prev || f.gear!=prev->gear)){
         auto tile=atlas_captions(assets)+7*captionBytes+unsigned(f.gear)*gearBytes;
         restore(gearX,gearY,gearWidth,gearHeight);
         for(int row=0;row<gearHeight;row++){
@@ -205,7 +215,7 @@ inline void render_layers(uint16_t *out,const uint16_t *base,const uint8_t *asse
     if(f.index<=3){
         bool solid=f.theme==2;
         number(240,216,130,246,0);
-        number(240,327,48,148,1,ORANGE);
+        if(!f.gpsOnly) number(240,327,48,148,1,ORANGE);
         const int old=prev?prev->needle:-1;
         if(old==f.needle) return;
         // The atlas stores each pixel's address once in clockwise order.

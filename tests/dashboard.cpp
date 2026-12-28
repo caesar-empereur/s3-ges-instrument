@@ -121,6 +121,30 @@ int main(){
     float v[]={129,4124,92,14.6,80,7.6,1,156,101,0};
     for(int i=0;i<obd::Count;i++){ s.value[i]=v[i];s.stamp[i]=100; }
     s.driving=4530000; s.trip=123.45; s.bootTrip=234.56; s.accel=8.3; s.brake=4.2;
+    // A connected adapter must not leak gear/RPM into a GPS speedometer.
+    for(int range=0;range<3;range++) for(int theme=0;theme<3;theme++){
+        auto car=dashboard::compose(range,129,s,200,0);
+        auto gps=dashboard::compose(range,129,s,200,0,120,3000,true);
+        car.theme=gps.theme=theme;
+        assert(!(car==gps) && gps.needle==car.needle && !strcmp(gps.field[0],"129"));
+        assert(!gps.field[1][0] && gps.gear==obd::Gear::unknown);
+        assert(!strcmp(car.field[1],"4100") && car.gear==obd::Gear::d6);
+        dashboard::render(incremental,assets,car);
+        dashboard::render(incremental,assets,gps,&car);
+        dashboard::render(frame,assets,gps);
+        assert(!memcmp(frame,incremental,sizeof frame));
+        for(int y=303;y<472;y++) for(int x=164;x<316;x++){
+            auto p=y*480+x;
+            if(y>=348 && y<370 && x>=216 && x<264)
+                assert(frame[p]<0x2000); // no baked-in RPM
+            else assert(frame[p]==reinterpret_cast<const uint16_t*>(assets+range*dashboard::bytes)[p]);
+        }
+        dashboard::render(incremental,assets,car,&gps);
+        dashboard::render(frame,assets,car);
+        assert(!memcmp(frame,incremental,sizeof frame));
+    }
+    for(int index:{3,4,5,6})
+        assert(dashboard::compose(index,129,s,200,0)==dashboard::compose(index,129,s,200,0,120,3000,true));
     auto out=fopen("build/dashboard/preview.raw","wb");
     assert(out);
     for(int k=0;k<7;k++){

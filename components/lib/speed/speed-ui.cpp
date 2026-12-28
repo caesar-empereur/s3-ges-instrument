@@ -297,19 +297,20 @@ void speed_ui_draw_at(int page,float speed,int32_t x,int32_t y){
         cached_index=index;
     }
     const auto sample=obd::snapshot();
+    const bool gpsSpeed=page==6 && config_save_get(CONFIG_SAVE_SPEED_SOURCE)==SPEED_GPS;
     auto frame=dashboard::compose(index,speed,sample,now,time(nullptr),
-        config_save_get(CONFIG_SAVE_SPEED_LIMIT),100*config_save_get(CONFIG_SAVE_RPM_HUNDREDS));
+        config_save_get(CONFIG_SAVE_SPEED_LIMIT),100*config_save_get(CONFIG_SAVE_RPM_HUNDREDS),gpsSpeed);
     if(entering && themes.current>=0){
         themes.apply(page,Choice::cancel);
         lv_obj_add_flag(popup,LV_OBJ_FLAG_HIDDEN);
     }
     frame.theme=themes.value(page);
-    entering=entering || index!=prior.index || frame.theme!=prior.theme;
+    entering=entering || index!=prior.index || frame.theme!=prior.theme || frame.gpsOnly!=prior.gpsOnly;
     // Interpolate only the pointer. The numbers show the newest sample.
     if(index<=3){
         const auto metric=index==3?obd::Rpm:obd::Speed;
         uint32_t stamp=std::isfinite(sample.get(metric,now))?sample.stamp[metric]:0;
-        if(page==6 && config_save_get(CONFIG_SAVE_SPEED_SOURCE)==SPEED_GPS) stamp=0;
+        if(gpsSpeed) stamp=0;
         frame.needle=needle.update(frame.needle,stamp,now,entering);
     }
     if(index==4){
