@@ -192,6 +192,7 @@ void button_init(void)
 #elif ACTIVE_SCREEN_TYPE == SCREEN_TYPE_WAVESHARE_S3
 #include "button-input.h"
 #include "../wireless/bluetooth.h"
+#include "../wireless/muzhten.h"
 #include <atomic>
 static std::atomic<uint32_t> held_ms{0};
 uint32_t power_held_ms(void) { return held_ms.load(); }
@@ -204,6 +205,7 @@ static QueueHandle_t actions;
 static void sample_buttons(void*) {
     board_keys::Contact boot, key;
     board_keys::Power power;
+    muzhten::Buttons handset;
     // Ignore a key already held at startup until it is released.
     boot.raw=boot.down=!gpio_get_level(PIN_BUTTON_BOOT);
     key.raw=key.down=!gpio_get_level(PIN_BUTTON_KEY);
@@ -215,6 +217,8 @@ static void sample_buttons(void*) {
         if(!armed && !high) armed=true;
         Action action=armed ? power.sample(high,now) : Action::none;
         held_ms.store(power.held_ms(now));
+        if(action!=Action::none) xQueueSend(actions,&action,0);
+        action=handset.sample(muzhten::take(),now);
         if(action!=Action::none) xQueueSend(actions,&action,0);
         if(boot.update(!gpio_get_level(PIN_BUTTON_BOOT),now) && boot.down) {
             action=Action::left;

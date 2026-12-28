@@ -11,6 +11,7 @@
 #include "elm.h"
 #include "obd-ble.h"
 #include "yk20.h"
+#include "muzhten.h"
 #include "host/util/util.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
@@ -102,11 +103,104 @@ void remoteReport(const ble_gap_disc_desc &d){
         ESP_LOGI("YK20","event=%02X rssi=%d",d.data[11],d.rssi);
     }
 }
+// Dedicated central connection. The OBD handler must never see HID events.
+namespace handset {
+// One scan result, protected by state.edit(). Never persist a remote address.
+ble_addr_t candidate{};
+uint32_t seen=0;
+std::atomic<uint16_t> link{BLE_HS_CONN_HANDLE_NONE};
+std::atomic<muzhten::Key> key{muzhten::Key::none};
+// Validate the report reference before subscribing on the MUZHTEN layout.
+constexpr uint16_t report=27,cccd=28,reference=29;
+muzhten::Decoder decoder;
+bool ready=false;
+void observe(const ble_gap_disc_desc &d){
+    if(link!=BLE_HS_CONN_HANDLE_NONE ||
+       (d.event_type!=BLE_HCI_ADV_RPT_EVTYPE_ADV_IND &&
+        d.event_type!=BLE_HCI_ADV_RPT_EVTYPE_SCAN_RSP)) return;
+    ble_hs_adv_fields f{};
+    if(ble_hs_adv_parse_fields(&f,d.data,d.length_data) ||
+       !muzhten::matches(f.name,f.name_len,f.name_is_complete)) return;
+    state.edit([&](auto &){
+        candidate=d.addr;
+        seen=esp_timer_get_time()/1000;
+    });
+}
+bool takePeer(ble_addr_t &peer){
+    bool found=false;
+    state.edit([&](auto &){
+        found=obd_ble::recent(esp_timer_get_time()/1000,seen);
+        if(found) peer=candidate;
+        seen=0;
+    });
+    return found;
+}
+void closeLink(uint16_t c){
+    if(c!=BLE_HS_CONN_HANDLE_NONE && c==link)
+        ble_gap_terminate(c,BLE_ERR_REM_USER_CONN_TERM);
+}
+int subscribed(uint16_t c,const ble_gatt_error *err,ble_gatt_attr*,void*){
+    if(c!=link) return 0;
+    ready=!err->status;
+    ESP_LOGI("MUZ","report subscription rc=%d",err->status);
+    if(!ready) closeLink(c);
+    return 0;
+}
+int identified(uint16_t c,const ble_gatt_error *err,ble_gatt_attr *a,void*){
+    if(c!=link) return 0;
+    uint8_t id[2],on[]={1,0};
+    uint16_t n=0;
+    if(err->status || !a || ble_hs_mbuf_to_flat(a->om,id,sizeof id,&n) ||
+       n!=2 || id[0]!=1 || id[1]!=1 ||
+       ble_gattc_write_flat(c,cccd,on,2,subscribed,nullptr)){
+        ESP_LOGW("MUZ","report setup failed rc=%d",err->status);
+        closeLink(c);
+    }
+    return 0;
+}
+int events(ble_gap_event *e,void*){
+    switch(e->type){
+    case BLE_GAP_EVENT_CONNECT:
+        if(e->connect.status) break;
+        link=e->connect.conn_handle;
+        if(!enabled || ble_gap_security_initiate(link)) closeLink(link);
+        break;
+    case BLE_GAP_EVENT_ENC_CHANGE:
+        if(e->enc_change.conn_handle==link && !ready &&
+           (e->enc_change.status || ble_gattc_read(link,reference,identified,nullptr)))
+            closeLink(link);
+        break;
+    case BLE_GAP_EVENT_NOTIFY_RX:{
+        auto &rx=e->notify_rx;
+        if(!enabled || !ready || rx.conn_handle!=link || rx.attr_handle!=report) break;
+        uint8_t p[4];
+        uint16_t n=0;
+        if(ble_hs_mbuf_to_flat(rx.om,p,sizeof p,&n) || n!=4){decoder={};break;}
+        auto k=decoder.feed(p,esp_timer_get_time()/1000);
+        if(k!=muzhten::Key::none){
+            key=k;
+            ESP_LOGI("MUZ","key=%u",unsigned(k));
+        }
+        break;}
+    case BLE_GAP_EVENT_DISCONNECT:
+        ready=false;
+        decoder={};
+        key=muzhten::Key::reset;
+        state.edit([](auto &){seen=0;});
+        link=BLE_HS_CONN_HANDLE_NONE;
+        ESP_LOGI("MUZ","disconnect=%d",e->disconnect.reason);
+        break;
+    default:break;
+    }
+    return 0;
+}
+}
 // Never put background reports in the manual scan list or touch LVGL here.
 int monitorEvent(ble_gap_event *e,void *){
     if(e->type!=BLE_GAP_EVENT_DISC || !enabled) return 0;
     auto &d=e->disc;
     remoteReport(d);
+    handset::observe(d);
     if(handle!=BLE_HS_CONN_HANDLE_NONE) return 0;
     bool watching=false;
     state.edit([&](auto &){
@@ -126,16 +220,17 @@ void stopMonitor(){
 }
 void startMonitor(){
     static bool active=false;
-    const bool seeking=(retry || manual.name[0]) && handle==BLE_HS_CONN_HANDLE_NONE;
+    const bool seeking=handset::link==BLE_HS_CONN_HANDLE_NONE ||
+                       ((retry || manual.name[0]) && handle==BLE_HS_CONN_HANDLE_NONE);
     // A manual connection can replace the saved peer while the passive
     // remote scan is running. Restart it on disconnect with the new address.
-    if(backgroundScan && active!=seeking) stopMonitor();
+    const Peer &target=manual.name[0]?manual:saved;
+    if(backgroundScan && (active!=seeking || memcmp(watchAddress,target.address,sizeof watchAddress))) stopMonitor();
     if(ble_gap_disc_active() || ble_gap_conn_active()) return;
     active=seeking;
-    const Peer &target=manual.name[0]?manual:saved;
     state.edit([&](auto &){memcpy(watchAddress,target.address,sizeof watchAddress);});
     ble_gap_disc_params scan{};
-    // Request scan responses only while seeking an adapter.
+    // Either device may put its complete name in the scan response.
     scan.passive=!seeking;
     scan.filter_duplicates=0;
     // 30 ms in each 100 ms. Repeated broadcasts tolerate gaps for BLE/Wi-Fi.
@@ -289,6 +384,9 @@ int start(){
     return 0;
 }
 }
+muzhten::Key muzhten::take(){
+    return handset::key.exchange(Key::none);
+}
 void ble_snapshot(radio_state_t *out){state.read(out);}
 bool ble_monitor_pending(){
     // While initiating a connection NimBLE cannot scan. Resume promptly
@@ -334,7 +432,6 @@ void ble_tick(){
         ESP_LOGI("wireless","OBD data verified: %s",p.name);
     }
     startMonitor();
-    if(!retry && !manual.name[0]) return;
     uint32_t now=esp_timer_get_time()/1000;
     if(manual.name[0]){
         if(handle!=BLE_HS_CONN_HANDLE_NONE){manual={};return;}
@@ -350,11 +447,23 @@ void ble_tick(){
         }
         return;
     }
-    if(handle!=BLE_HS_CONN_HANDLE_NONE){due=now+2000;return;}
+    static uint32_t nextJoin=0;
+    if(handle!=BLE_HS_CONN_HANDLE_NONE) due=now+2000;
     if(ble_gap_conn_active()) return;
-    if(due && int32_t(now-due)<0) return;
-    // Don't leave the remote deaf for repeated 4 s attempts at an absent OBD.
-    if(!backgroundScan || !obd_ble::recent(now,obdSeen.exchange(0))) return;
+    if(!backgroundScan) return;
+    // A visible saved OBD has priority, but an absent one must not block HID.
+    if(!retry || handle!=BLE_HS_CONN_HANDLE_NONE || (due && int32_t(now-due)<0) ||
+       !obd_ble::recent(now,obdSeen.exchange(0))){
+        ble_addr_t peer{};
+        if(handset::link!=BLE_HS_CONN_HANDLE_NONE ||
+           (nextJoin && int32_t(now-nextJoin)<0) ||
+           !handset::takePeer(peer)) return;
+        stopMonitor();
+        nextJoin=now+5000;
+        int rc=ble_gap_connect(own,&peer,4000,nullptr,handset::events,nullptr);
+        ESP_LOGI("MUZ","join MUZHTEN rc=%d suffix=%02X%02X",rc,peer.val[1],peer.val[0]);
+        return;
+    }
     stopMonitor();
     connectPeer(saved,true);
     // Allow four seconds for the attempt, then back off when out of range.
@@ -371,6 +480,7 @@ void ble_command(radio_op_t op,const radio_device_t &device){
         if(pending.name[0]) remember(pending);
         if(op==RADIO_DISABLE) enabled=false;
         if(synced){
+            if(!enabled) handset::closeLink(handset::link);
             stopMonitor();
             if(ble_gap_disc_active()) ble_gap_disc_cancel();
             if(ble_gap_conn_active()) ble_gap_conn_cancel();
