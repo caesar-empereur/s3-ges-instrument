@@ -7,7 +7,7 @@
 
 #define ATTITUDE_DIRECT_PRESENT_ENABLED 1
 #define LVGL_ASYNC_PRESENT_ENABLED 0
-void lvgl_touch_init(void);
+bool lvgl_touch_init(bool skip);
 void lvgl_display_init(void);
 void lvgl_check_touch(void);
 #ifdef __cplusplus

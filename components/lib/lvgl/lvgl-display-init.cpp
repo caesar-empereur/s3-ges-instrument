@@ -19,6 +19,7 @@
 #include "bsp/esp-bsp.h"
 #include "bsp/display.h"
 #include "bsp/touch.h"
+#include "driver/i2c_master.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_io.h"
 #include "../gesture/gesture-lvgl.h"
@@ -1235,15 +1236,28 @@ static bool handle_map_touch_sample(bool pressed, const uint16_t * raw_x,
     return true;
 }
 
-void lvgl_touch_init(){
+bool lvgl_touch_init(bool skip){
     bsp_display_cfg_t cfg={};
     cfg.touch_flags.swap_xy=true;
     cfg.touch_flags.mirror_y=true;
     ESP_ERROR_CHECK(bsp_i2c_init());
-    if(bsp_touch_new(&cfg,&tp_handle)!=ESP_OK) ESP_LOGE("touch","CST9217 unavailable");
+    // This is the only time we own the bus exclusively. Never reset it
+    // underneath the IMU, PMIC or audio worker after startup.
+    if(!skip){
+        for(int attempt=1;attempt<=2;++attempt){
+            delay(80);
+            esp_err_t err=bsp_touch_new(&cfg,&tp_handle);
+            if(err==ESP_OK && tp_handle) return true;
+            tp_handle=nullptr;
+            esp_err_t reset=i2c_master_bus_reset(bsp_i2c_get_handle());
+            ESP_LOGW("touch","init attempt=%d err=%s bus reset=%s",
+                     attempt,esp_err_to_name(err),esp_err_to_name(reset));
+        }
+    }
+    ESP_LOGE("touch","CST9217 unavailable, using buttons");
+    return false;
 }
 void lvgl_display_init(){
-    lvgl_touch_init();
     lv_init();
     lv_image_cache_resize(MAP_IMAGE_CACHE_SIZE, true);
     lv_image_header_cache_resize(MAP_IMAGE_HEADER_CACHE_COUNT, true);
@@ -1332,7 +1346,7 @@ void lvgl_display_init(){
         }
     }
     ESP_LOGI("panel","async LVGL buffer bytes=%d",async_buffers?async_bytes:menu_bytes);
-    touch_queue=xQueueCreate(16,sizeof(TouchSample));
+    if(tp_handle) touch_queue=xQueueCreate(16,sizeof(TouchSample));
     if(touch_queue && xTaskCreatePinnedToCore(touch_worker,"touch",4096,nullptr,3,nullptr,0)!=pdPASS){
         vQueueDelete(touch_queue);
         touch_queue=nullptr;

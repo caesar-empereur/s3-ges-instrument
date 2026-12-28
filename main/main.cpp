@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include "recovery.h"
 #include "resources.h"
 #include "esp_app_desc.h"
 #include <esp_heap_caps.h>
@@ -111,15 +112,22 @@ static void system_up_ui_lvgl(lv_obj_t *system_up_bar = startup_screen()){
 
 
 void setup() {
+    using recovery::Stage;
     // LVGL allocates many small objects via libc. Keep internal SRAM available
     // for Wi-Fi/BT controller tasks and DMA buffers even after menu rebuilds.
     heap_caps_malloc_extmem_enable(0);
+    recovery::begin();
     config_save_init();
+    recovery::load_history();
+    recovery::checkpoint(Stage::touch);
+    if(!lvgl_touch_init(recovery::skip_touch())) recovery::touch_failed();
+    recovery::checkpoint(Stage::display);
     lvgl_display_init();
     i18n_init((i18n_language_t)config_save_get(CONFIG_SAVE_LANGUAGE));
     if (SHOW_BRAND_SPLASH) brand_splash_show();
     lv_obj_t *boot_bar = startup_screen();
     ESP_LOGI("boot_ui","first frame displayed, loading resources");
+    recovery::checkpoint(Stage::resources);
     resources_init(startup_progress, boot_bar);
     lv_bar_set_value(boot_bar, ASSETS_DONE, LV_ANIM_OFF);
     lv_refr_now(nullptr);
@@ -127,16 +135,20 @@ void setup() {
     // fragment PSRAM. Neither getter switches the active screen.
     speed_ui_get_canvas();
     compass_lvgl_get_canvas();
+    recovery::checkpoint(Stage::sensors);
     battery_init();
     battery_ui_init();
     qmi_start();
+    recovery::checkpoint(Stage::audio);
     audio_init();
     configlvgl_ui_init();
 #if APP_BEEPER_ENABLED
     if(config_save_get(CONFIG_SAVE_START_SOUND)) beeper_system(VOICE_START);
 #endif
+    recovery::checkpoint(Stage::selftest);
     system_up_ui_lvgl(boot_bar);
     ESP_LOGI("boot_ui","self-check finished");
+    recovery::checkpoint(Stage::radio);
     show_gesture();
     button_init();
     // GPS uses the board RX/TX pads independently of native USB.
@@ -144,6 +156,7 @@ void setup() {
     track_recorder_init();
     wifi_station_restore();
     ble_restore();
+    recovery::start_export();
     char build_id[17];
     esp_app_get_elf_sha256(build_id, sizeof build_id);
     ESP_LOGI("update", "S3GES_READY %s %s", build_id,
@@ -206,11 +219,17 @@ static bool power_animation_tick() {
 }
 
 void loop() {
+    using recovery::Stage;
+    recovery::heartbeat(ges_show_type);
     gps_poll();
     battery_poll();
     // Keep the snapshots stable. The key sampler continues queuing presses.
+    recovery::stage(Stage::slide);
     if(page_slide_tick()) return;
+    recovery::stage(Stage::power);
     if(power_animation_tick()) return;
+    recovery::stage(Stage::buttons);
     button_poll();
+    recovery::stage(Stage::ui);
     lvgl_check_touch();
 }

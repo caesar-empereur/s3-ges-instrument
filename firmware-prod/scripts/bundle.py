@@ -28,6 +28,15 @@ try {
 """
 
 
+def export_script(source):
+    # Ship one standalone BAT. Only reuse the launcher and USB identification.
+    header = source.split('set "S3_FILE=', 1)[0]
+    launcher = source[source.index("echo S3 DRIVE"):source.index("Add-Type -TypeDefinition")]
+    launcher = launcher.replace('if not "%RESULT%"=="0" if not "%S3_MODE%"=="check" pause', 'pause')
+    selection = source.split("# BEGIN SHARED CONSOLE\n", 1)[1].split("function Show-InstrumentLog", 1)[0]
+    return header + launcher + selection + (SRC / "export.ps1").read_text(encoding="utf-8")
+
+
 def bundle(image):
     folder = image.parent / "USB-updater"
     folder.mkdir(exist_ok=True)
@@ -35,6 +44,7 @@ def bundle(image):
     files = {
         BAT: source.replace("\n", "\r\n").encode(),
         "monitor.bat": monitor_script(source).replace("\n", "\r\n").encode(),
+        "导出故障日志.bat": export_script(source).replace("\n", "\r\n").encode(),
         "README.md": (SRC / "README.md").read_bytes(),
     }
     for name, data in files.items():
@@ -47,6 +57,12 @@ def bundle(image):
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         for name, data in files.items():
             z.writestr(name, data)
+    tmp.replace(path)
+    # Support can send this by itself, without the updater or an image.
+    path = image.parent / "故障日志导出工具.zip"
+    tmp = path.with_suffix(".zip.tmp")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("导出故障日志.bat", files["导出故障日志.bat"])
     tmp.replace(path)
 
 

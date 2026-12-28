@@ -39,11 +39,36 @@ endfunction()
 replace_panel_init("{0x51, (uint8_t[]){0xFF}, 1, 0}," "{0x51, (uint8_t[]){0x00}, 1, 0},")
 replace_panel_init("{0x29, (uint8_t[]){0x00}, 0, 600}," "")
 replace_panel_init("esp_lcd_panel_disp_on_off(panel_handle, true);" "")
+# A failed touch constructor frees the touch object but not its panel I/O.
+# Release the I2C device before the next attempt.
+replace_panel_init("return esp_lcd_touch_new_i2c_cst9217(tp_io_handle, &tp_cfg, ret_touch);"
+    "esp_err_t result = esp_lcd_touch_new_i2c_cst9217(tp_io_handle, &tp_cfg, ret_touch);
+    if (result != ESP_OK) esp_lcd_panel_io_del(tp_io_handle);
+    return result;")
 set(dark_bsp "${CMAKE_BINARY_DIR}/amoled_dark_boot.c")
 file(CONFIGURE OUTPUT "${dark_bsp}" CONTENT "${bsp_code}" @ONLY)
 get_target_property(bsp_sources ${amoled_bsp} SOURCES)
 list(FILTER bsp_sources EXCLUDE REGEX "esp32_s3_touch_amoled_2_16[.]c$")
 set_property(TARGET ${amoled_bsp} PROPERTY SOURCES ${bsp_sources} "${dark_bsp}")
+
+# IDF 5.5.3 passes -1 to the I2C driver, including its NACK/bus-busy wait.
+# Bound all three panel I/O operations without changing the installed SDK.
+idf_component_get_property(lcd_lib esp_lcd COMPONENT_LIB)
+idf_component_get_property(lcd_dir esp_lcd COMPONENT_DIR)
+set(io_source "${lcd_dir}/i2c/esp_lcd_panel_io_i2c_v2.c")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${io_source}")
+file(READ "${io_source}" io_code)
+string(REGEX MATCHALL ", -1[)], err, TAG, \"i2c transaction failed\"" waits "${io_code}")
+list(LENGTH waits wait_count)
+if(NOT wait_count EQUAL 3)
+    message(FATAL_ERROR "Review ESP-IDF panel I2C timeouts before upgrading")
+endif()
+string(REPLACE ", -1), err, TAG, \"i2c transaction failed\"" ", 60), err, TAG, \"i2c transaction failed\"" io_code "${io_code}")
+set(bounded_io "${CMAKE_BINARY_DIR}/bounded_panel_i2c.c")
+file(CONFIGURE OUTPUT "${bounded_io}" CONTENT "${io_code}" @ONLY)
+get_target_property(lcd_sources ${lcd_lib} SOURCES)
+list(FILTER lcd_sources EXCLUDE REGEX "esp_lcd_panel_io_i2c_v2[.]c$")
+set_property(TARGET ${lcd_lib} PROPERTY SOURCES ${lcd_sources} "${bounded_io}")
 
 # The generated ELF placeholder inherits every component include directory.
 # Keep its compiler command within the Windows CreateProcess limit.
