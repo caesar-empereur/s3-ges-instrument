@@ -37,9 +37,10 @@ def preflight(fields):
         require(int(fields[name]["raw_value"],16)==0, "下载或安全状态异常 " + name)
 
 
-def burn_once(board):
+def burn_once(board, *, batch_confirmed=False):
     try:
-        espefuse.main(["--chip","esp32s3",*burn_args(FLASH)], esp=board.esp)
+        flags = ["--do-not-confirm"] if batch_confirmed else []
+        espefuse.main(["--chip","esp32s3",*flags,*burn_args(FLASH)], esp=board.esp)
     except SystemExit as exc:
         # espefuse 4.12 reconnects on a NEW handle and exits(0) on secure download.
         # The caller's original, now closed handle cannot be used for a reset.
@@ -92,7 +93,7 @@ def confirm_write(board, number):
     return True
 
 
-def provision(board, release, key, number):
+def provision(board, release, key, number, *, batch_confirmed=False, report=None):
     board.connect(factory=True)
     esp = board.esp
     with tempfile.TemporaryDirectory() as tmp:
@@ -101,11 +102,17 @@ def provision(board, release, key, number):
         preflight(json.loads(path.read_text()))
     print("将清空整片 Flash，永久烧入共享密钥、锁定加密、关闭 JTAG 并开启安全下载。")
     print("请确认已备份 flash.key 并接通稳定电源。")
-    if not confirm_write(board, number):
+    if not batch_confirmed and not confirm_write(board, number):
         print("已取消，未写入固件或密钥。")
         return
     print("[1/3] 正在高速写入整片固件，请勿断电。")
-    board.write(release.image, lambda p: print(f"\rFlash {p:.1%}",end="",flush=True), factory=True)
+    check_identity(board)
+    def progress(p):
+        if report:
+            report(f"Flash {p:.0%}")
+        else:
+            print(f"\rFlash {p:.1%}",end="",flush=True)
+    board.write(release.image, progress, factory=True)
     # Re-enter ROM after the RAM stub. Recheck the USB identity and MAC
     # before verifying the entire flash and allowing any eFuse writes.
     board.esp._port.close()
@@ -114,18 +121,31 @@ def provision(board, release, key, number):
     board.connect(factory=True)
     esp = board.esp
     print("正在核对全片数据，包括已擦除区域。")
+    if report:
+        report("核对整片 Flash")
     require(esp.flash_md5sum(0,len(release.image))==hashlib.md5(release.image).hexdigest(),
             "写入校验失败，未烧 eFuse")
     require(FLASH.read_bytes()==key and bytes(esp.read_mac()).hex()==board.uid, "密钥或目标变化")
     # Keep the same serial connection. espefuse also requires its own BURN confirmation.
-    print("[2/3] 密文已写入并校验通过。请按提示输入 BURN 永久写入密钥及安全位。")
+    check_identity(board)
+    if report:
+        report("永久写入 eFuse，请勿断电")
+    else:
+        print("[2/3] 密文已写入并校验通过。请按提示输入 BURN 永久写入密钥及安全位。")
     print("如果此时退出，新板尚不能启动这份加密固件。")
-    burn_once(board)
+    burn_once(board, batch_confirmed=batch_confirmed)
+    if report:
+        report("核对安全状态、启动版本及资源")
     print("[3/3] eFuse 工具已结束。正在重新连接并检查新固件。")
     try:
         verify_board(board, release.manifest["build"])
     except Exception as exc:
         sys.exit(f"【烧录后验证未完成】{exc}。请勿重烧密钥。关闭串口监视器后运行 verify.cmd。")
+
+
+def check_identity(board):
+    rows = [r for r in devices() if r["uid"] == board.uid or r["port"] == board.port]
+    require(rows == [dict(port=board.port, uid=board.uid)], "设备变化或 USB 身份重复，已停止")
 
 
 def choose_device(verify=False):

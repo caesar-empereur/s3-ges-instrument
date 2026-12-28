@@ -1,7 +1,6 @@
 """Publish the Windows customer tool. No private files or runtime shipped."""
 from pathlib import Path
 import subprocess
-import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "updater"
@@ -37,12 +36,22 @@ def export_script(source):
     return header + launcher + selection + (SRC / "export.ps1").read_text(encoding="utf-8")
 
 
+def batch_script(source):
+    header, rest = source.split("# BEGIN SELECTION", 1)
+    update = rest.split("# BEGIN DEVICE UPDATE", 1)[1]
+    lookup = header[header.index("function Get-Instruments"):header.index("function Select-Instrument")]
+    header = header[:header.index("function Select-Instrument")] + header[header.index("# END SHARED CONSOLE"):]
+    header = header.replace('if not "%RESULT%"=="0" if not', 'if not')
+    template = (SRC / "batch.ps1").read_text(encoding="ascii")
+    return header + template.replace("# INSERT DEVICE LOOKUP", lookup).replace("# INSERT DEVICE UPDATE", update)
+
+
 def bundle(image):
-    folder = image.parent / "USB-updater"
-    folder.mkdir(exist_ok=True)
+    folder = image.parent
     source = (SRC / BAT).read_text(encoding="utf-8")
     files = {
         BAT: source.replace("\n", "\r\n").encode(),
+        "update-batch.bat": batch_script(source).replace("\n", "\r\n").encode(),
         "monitor.bat": monitor_script(source).replace("\n", "\r\n").encode(),
         "export-fault-log.bat": export_script(source).replace("\n", "\r\n").encode(),
         "README.md": (SRC / "README.md").read_bytes(),
@@ -53,20 +62,9 @@ def bundle(image):
         tmp = folder / (name + ".tmp")
         tmp.write_bytes(data)
         tmp.replace(folder / name)
-    subprocess.run([str(folder / BAT), "--check", str(image)], check=True, timeout=60)
-    path = image.parent / "USB-updater.zip"
-    tmp = path.with_suffix(".zip.tmp")
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, data in files.items():
-            z.writestr(name, data)
-    tmp.replace(path)
-    # Support can send this by itself, without the updater or an image.
-    path = image.parent / "fault-log-export.zip"
-    tmp = path.with_suffix(".zip.tmp")
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("export-fault-log.bat", files["export-fault-log.bat"])
-    tmp.replace(path)
+    for name in (BAT, "update-batch.bat"):
+        subprocess.run([str(folder / name), "--check", str(image)], check=True, timeout=60)
 
 
 if __name__ == "__main__":
-    bundle(ROOT / "customer/instrument.bin")
+    bundle(ROOT / "customer/updater/instrument.bin")

@@ -13,7 +13,7 @@ sys.path.insert(0, str(UPDATER))
 from firmware import SIZE, META, MAGIC, CHECK, Release, require, digest
 
 BUILD = ROOT.parent / "build" / "prod"
-OUT = ROOT / "customer"
+OUT = ROOT / "customer/updater"
 PLAIN = ROOT / "private/instrument-plain.bin"
 IMAGE = OUT / "instrument.bin"
 FILES = {0: "bootloader/bootloader.bin", 0x10000: "partition_table/partition-table.bin",
@@ -86,7 +86,7 @@ def assemble(key):
 
 def publish():
     plain, release = assemble(FLASH.read_bytes())
-    OUT.mkdir(exist_ok=True)
+    OUT.mkdir(parents=True, exist_ok=True)
     PLAIN.parent.mkdir(exist_ok=True, parents=True)
     for path, data in [(PLAIN,plain), (IMAGE,release.image)]:
         temp = path.with_suffix(".tmp")

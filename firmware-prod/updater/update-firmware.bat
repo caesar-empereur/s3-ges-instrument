@@ -34,6 +34,7 @@ using System.Collections.Generic;
 public class S3Rom {
     const int Size=16<<20, Sector=4096, Block=1024, Meta=0x17000;
     SerialPort port;
+    public string Label;
     public S3Rom(SerialPort link) { port=link; }
     static void Require(bool ok,string message) {
         if (!ok) throw new InvalidDataException(message);
@@ -169,7 +170,8 @@ public class S3Rom {
             runs.Add(new int[]{start,end,blank?0:start==0?2:1});
             if(!blank) total+=end-start;
         }
-        if(completed==0) Console.WriteLine("Full image: 16 MiB. Transfer: {0:F2} MiB. Erasing blank areas...",total/1048576.0);
+        if(completed==0) Console.WriteLine("{0}Full image: 16 MiB. Transfer: {1:F2} MiB. Erasing blank areas...",
+            Label==null ? "" : "["+Label+"] ",total/1048576.0);
         // Erase blank runs without sending FF, then write data and finally bootloader.
         for(int pass=0;pass<3;pass++) foreach(int[] run in runs) {
             if(run[2]!=pass) continue;
@@ -194,12 +196,14 @@ public class S3Rom {
                         Send(3,data,checksum);
                     }
                     sent+=size;
-                    Console.Write("\rWriting: {0,5:F1}%  ",sent*100.0/total);
+                    if(Label==null) Console.Write("\rWriting: {0,5:F1}%  ",sent*100.0/total);
+                    else if(sent==total || sent*10/total!=(sent-size)*10/total)
+                        Console.WriteLine("[{0}] Writing: {1:F1}%",Label,sent*100.0/total);
                 }
                 completed=index;
             }
         }
-        Console.WriteLine();
+        if(Label==null) Console.WriteLine();
     }
     public void Restart() {
         port.DtrEnable=false; port.RtsEnable=true; Thread.Sleep(200);
@@ -277,9 +281,6 @@ $base=Split-Path -Parent $env:S3_SELF
 $file=$env:S3_FILE
 if(!$file) {
     $file=Join-Path $base 'instrument.bin'
-    $other=Join-Path (Split-Path -Parent $base) 'instrument.bin'
-    if(![IO.File]::Exists($file)) { $file=$other }
-    elseif([IO.File]::Exists($other)) { Write-Host 'Two images found. Using the one next to the script.' }
 }
 if(![IO.File]::Exists($file)) { throw 'Missing instrument.bin. Place it next to the script or drop it onto the script.' }
 Write-Host 'Firmware:' $file
@@ -288,6 +289,7 @@ $image=[IO.File]::ReadAllBytes($file)
 $build=[S3Rom]::Verify($image)
 Write-Host 'Checksum OK. Build:' $build
 if($env:S3_MODE -eq 'check') { return }
+# BEGIN SELECTION
 Write-Host 'Park the vehicle and close all serial monitors before updating.'
 $target=Select-Instrument
 if(!$target) { return }
@@ -296,14 +298,17 @@ Write-Host 'This replaces the firmware, images and audio.'
 Write-Host 'WARNING: This erases settings, pairings, calibration, fault logs and unsaved trips.'
 Write-Host 'Keep power and USB connected. Do not let the PC sleep.'
 if((Read-Host 'Type Y and press Enter to update. Any other input cancels') -ne 'Y') { Write-Host 'Canceled. Nothing was written.'; return }
+# BEGIN DEVICE UPDATE
 $written=$false
 $timer=[Diagnostics.Stopwatch]::StartNew()
-if(@(Get-Instruments | Where-Object { $_.Port -eq $target.Port -and $_.Serial -eq $target.Serial }).Count -ne 1) { throw 'Device changed. Select the instrument again.' }
+$current=@(Get-Instruments | Where-Object { $_.Port -eq $target.Port -or $_.Serial -eq $target.Serial })
+if($current.Count -ne 1 -or $current[0].Port -ne $target.Port -or $current[0].Serial -ne $target.Serial) { throw 'Device changed. Select the instrument again.' }
 $link=New-Object IO.Ports.SerialPort($target.Port,115200)
 try {
     Write-Host '[1/3] Checking device compatibility...'
     $link.Open()
     $rom=[S3Rom]::new($link)
+    if($batchMode) { $rom.Label=$target.Port }
     $rom.Connect()
     Write-Host '[2/3] Updating firmware...'
     $stalled=0
@@ -352,8 +357,7 @@ try {
     Write-Host 'Release BOOT and run the updater again with the same firmware.'
     throw
 } finally { $link.Dispose() }
-Write-Host 'Write complete. If the screen stays blank for 45 seconds, disconnect USB.'
-Write-Host 'Power off completely, wait 5 seconds and restart without holding BOOT.'
+Write-Host 'Write complete. Keep USB connected until verification finishes.'
 Start-Sleep -Milliseconds 500
 for($i=0;$i -lt 15;$i++) {
     $found=@(Get-Instruments | Where-Object Serial -eq $target.Serial)
@@ -366,5 +370,5 @@ try {
     $link.Open()
     [S3Rom]::new($link).Confirm($build)
     Write-Host ('[Success] Build and assets verified in {0:F1} seconds.' -f $timer.Elapsed.TotalSeconds)
-    Show-InstrumentLog $link
+    if(!$batchMode) { Show-InstrumentLog $link }
 } finally { $link.Dispose() }

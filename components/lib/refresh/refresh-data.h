@@ -34,7 +34,7 @@ float get_obd_adapter_voltage(void);
 } /*extern "C"*/
 #endif
 
-#define GFX_SCREENS    14  // Maximum page ID; carousel order is defined by gfx_pages.
+#define GFX_SCREENS    15  // Maximum page ID; carousel order is defined by gfx_pages.
 // Actual pages (including the rectangle map exclusion) are selected by gfx_pages.
 #define GFX_SWITCH_SCREENS GFX_SCREENS
 #define USE_LOOP_SLIDE 1   //是否允许连续滑屏 (屏幕3→屏幕1) 这样

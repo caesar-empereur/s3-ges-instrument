@@ -102,5 +102,5 @@ public class MockRom : S3Rom {
     }
 }
 '@)
-$bin = Join-Path $PSScriptRoot '../customer/instrument.bin'
+$bin = Join-Path $PSScriptRoot '../customer/updater/instrument.bin'
 [MockRom]::new().Test([IO.File]::ReadAllBytes($bin))

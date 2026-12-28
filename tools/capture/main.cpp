@@ -14,6 +14,10 @@ static FILE *tile_open(const char *path,const char *mode){
 #include "brand/brand-splash.h"
 #include "font/app-font.h"
 #include "gesture/gesture-lvgl.h"
+#include "gesture/horizon-draw-lvgl.h"
+#include "radar/radar.h"
+static radar::View preview;
+void radar::snapshot(View &v){ v=preview; }
 #include "gesture/compass-lvgl.h"
 #include "gps/gps-ui-lvgl.h"
 #include "speed/speed-ui.h"
@@ -56,6 +60,55 @@ int main(int argc,char**argv){
  lv_display_set_flush_cb(d,[](lv_display_t *d,const lv_area_t*,uint8_t*){lv_display_flush_ready(d);});
  bool gpsPreview=argc>1 && !strcmp(argv[1],"gps");
  bool panelPreview=argc>1 && !strcmp(argv[1],"panels");
+ if(argc>1 && !strcmp(argv[1],"radar")){
+   config_language=argc>2; battery_ui_init();configlvgl_ui_init();
+   radar::draw(50); settle(70); shot("offline");
+   preview={radar::State::Ready,true,{22.6f,114.1f},100,5,
+     {{"CSZ8968",9,10,45,284,12500,0},{"CCA162",-18,14,125,252,9200,0},
+      {"CX812",-14,-21,300,327,13400,0},{"CZ303",26,-12,73,246,10500,0},
+      {"MU512",-6,31,165,295,17300,0}}};
+   radar::draw(320);settle(70);shot("radar");
+   if(argc>2 && !strcmp(argv[2],"partial")){
+     static uint16_t strip[480*48],actual[480*480];
+     static unsigned pixels;
+     lv_display_set_buffers(d,strip,nullptr,sizeof strip,LV_DISPLAY_RENDER_MODE_PARTIAL);
+     lv_display_set_flush_cb(d,[](lv_display_t *disp,const lv_area_t *a,uint8_t *data){
+       int w=a->x2-a->x1+1;
+       for(int y=a->y1;y<=a->y2;++y){
+         memcpy(buf+y*480+a->x1,data,w*2);
+         data+=w*2;
+         pixels+=w;
+       }
+       lv_display_flush_ready(disp);
+     });
+     lv_obj_invalidate(lv_screen_active());
+     lv_refr_now(d);
+     unsigned long total=0,differences=0;
+     for(int frame=1;frame<=240;++frame){
+       pixels=0;
+       radar::draw(320+frame*20);
+       lv_refr_now(d);
+       total+=pixels;
+       memcpy(actual,buf,sizeof buf);
+       lv_obj_invalidate(lv_screen_active());
+       lv_refr_now(d);
+       for(int i=0;i<480*480;i++) if(actual[i]!=buf[i]){
+         // Clipping at strip boundaries can round a few antialiased edge pixels differently.
+         ++differences;
+         if(abs((actual[i]>>11)-(buf[i]>>11))<=1 && abs(((actual[i]>>5)&63)-((buf[i]>>5)&63))<=4 &&
+            abs((actual[i]&31)-(buf[i]&31))<=2) continue;
+         printf("Frame %d differs at %d,%d (%x vs %x)\n",frame,i%480,i/480,actual[i],buf[i]);
+         return 1;
+       }
+     }
+     printf("240 frames, %lu minor pixel differences, mean damage %.1f%%\n",differences,100.*total/(240.*480*480));
+     return 0;
+   }
+   preview.gps=false;
+   radar::draw(11700);settle(70);shot("ip");
+   radar::draw(80000);settle(70);shot("stale");
+   return 0;
+ }
  config_language=argc>(gpsPreview || panelPreview?2:1)?1:0;battery_ui_init();configlvgl_ui_init();
  if(!gpsPreview && !panelPreview){brand_splash_show();shot("01_boot_logo");system_up_ui_lvgl();}
 
@@ -105,6 +158,41 @@ int main(int argc,char**argv){
    speed_theme_action(2,Choice::cancel);
    auto restored=direct();
    assert(!memcmp(buf,restored,sizeof buf));
+   // Reconstruct the panel from the strips selected for transfer. Its previous
+   // frame differs from the previous contents of the alternating draw canvas.
+   horizon_tiles_t prev{};
+   unsigned transferred=0;
+   for(int i=0;i<96;i++){
+     a.roll=(i*7)%180-90;
+     a.pitch=(i*3)%80-40;
+     a.yaw=(i/5*29)%360;
+     a.gps_fix_valid=a.gps_speed_valid=a.gps_altitude_valid=(i/24)%2;
+     a.air_speed=i<48?0:i/9;
+     a.altitude=i<48?0:1200-i/7;
+     a.attitude_status=i%19==3?1:0;
+     ges_lvgl_set_overlay_text(i%13<5?"39 FPS":"");
+     auto frame=direct();
+     auto tiles=gesture_tiles_for(frame);
+     assert(tiles && (tiles->groups&HORIZON_WINDOW));
+     for(int r=0;r<40;r++){
+       uint32_t dirty=HORIZON_ALL & ~horizon_same(tiles,&prev,r);
+       if(!dirty) continue;
+       int left=16*__builtin_ctz(dirty);
+       int right=16*(32-__builtin_clz(dirty));
+       transferred+=12*(right-left);
+       for(int y=r*12;y<r*12+12;y++)
+         memcpy(buf+480*y+left,frame+480*y+left,2*(right-left));
+     }
+     assert(!memcmp(buf,frame,sizeof buf));
+     prev=*tiles;
+     if(getenv("GS3_DUMP")){
+       FILE *out=fopen("gs3-sequence.raw",i?"ab":"wb");
+       assert(out);
+       fwrite(frame,1,sizeof buf,out);
+       fclose(out);
+     }
+   }
+   printf("GS3: %u of %u pixels transferred\n",transferred,96*480*480);
    ges_lvgl_set_direct_present(false);
    ges_show_type=11;
    auto obdPage=[](const char *name){

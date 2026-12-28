@@ -50,9 +50,9 @@ const horizon_tiles_t *gesture_tiles_for(const uint16_t *frame)
 
 // Canvas tasks are queued until lv_canvas_finish_layer. Restore the previous
 // overlay on reuse and transfer both old and new footprints to the panel.
-static void mark_overlay(horizon_tiles_t *t,lv_layer_t *layer)
+static void mark_overlay(horizon_tiles_t *t,lv_draw_task_t *first)
 {
-    for(lv_draw_task_t *task=layer->draw_task_head;task;task=task->next){
+    for(lv_draw_task_t *task=first;task;task=task->next){
         lv_area_t a=task->_real_area;
         int x1=LV_MAX(0,LV_MAX(a.x1-2,task->clip_area.x1));
         int x2=LV_MIN(479,LV_MIN(a.x2+2,task->clip_area.x2));
@@ -63,6 +63,7 @@ static void mark_overlay(horizon_tiles_t *t,lv_layer_t *layer)
         for(int r=y1/12;r<=y2/12;r++){
             t->sky[r]&=~mask;
             t->ground[r]&=~mask;
+            t->fixed[r]&=~mask;
         }
     }
 }
@@ -424,7 +425,7 @@ static void drawTapeTicks(lv_layer_t * layer, int32_t value, bool right,
 }
 
 // On the GPS-free board both tapes normally stay at zero. Use the same
-// antialiased mask as the roll scale. Keep live values and type 3 dynamic.
+// antialiased mask as the roll scale. GS3 retains its entire side panels.
 static void drawZeroTapeTicks(lv_layer_t * layer, lv_color_t color)
 {
     drawTapeTicks(layer, 0, false, color, color);
@@ -1414,6 +1415,17 @@ static void drawInclinometerLvgl(lv_layer_t * layer, const ges_data_t * data)
               (point_f_t){cx + tape_half + w * 0.025f, cy}, yellow, stroke * 3);
 }
 
+// Retain complete instruments in each canvas, including their antialiased
+// edges. An overlay touching even one tile invalidates the whole instrument.
+static bool restore_region(horizon_tiles_t *t,int first,int end,uint32_t mask,bool changed)
+{
+    for(int r=first;r<end && !changed;r++)
+        changed=(t->fixed[r]&mask)!=mask;
+    if(changed)
+        for(int r=first;r<end;r++) t->fixed[r]&=~mask;
+    return changed;
+}
+
 static void drawGesturePageLvgl(int16_t bgType, const ges_data_t * data)
 {
     /* 静态图层缓存要用自己的临时 canvas 画，必须在主 canvas 开始画之前生成。 */
@@ -1424,21 +1436,25 @@ static void drawGesturePageLvgl(int16_t bgType, const ges_data_t * data)
      * 天地背景直接写 RGB565 canvas，避免把每条扫描线提交成 LVGL draw task。
      * 坡度仪每帧先清黑底；类型 2 仅切入页面时初始化圆外四角。
      */
-    if(bgType != 2) {
+    bool incremental=gesDirectPresentLvgl && !GES_SECTION_PROFILE_ENABLED &&
+        (bgType==2 || (bgType==3 && static_overlay_ready() && YAW_SP_COMPASS_SHOW_LV==1 &&
+                       GES_SP_W_LV==480 && GES_SP_H_LV==480));
+    if(bgType != 2 && !incremental) {
         lv_canvas_fill_bg(bgSprAllHoriLvgl, lv_color_black(), LV_OPA_COVER);
     }
-    else if(gesBufferBgTypeLvgl[gesDrawBufferIndexLvgl] != 2) {
+    else if(bgType==2 && gesBufferBgTypeLvgl[gesDrawBufferIndexLvgl] != 2) {
         lv_canvas_fill_bg(bgSprAllHoriLvgl, lv_color_hex(HORIZON_LVGL_SKY_COLOR), LV_OPA_COVER);
     }
     gesBufferBgTypeLvgl[gesDrawBufferIndexLvgl] = bgType;
 
     drawing_tiles=NULL;
     horizon_begin(NULL,0);
-    if(bgType!=2 || !gesDirectPresentLvgl || GES_SECTION_PROFILE_ENABLED)
+    if(!incremental)
         tiles[gesDrawBufferIndexLvgl].groups=0;
     GES_PROF_BEGIN();
     lv_layer_t layer;
     lv_canvas_init_layer(bgSprAllHoriLvgl, &layer);
+    lv_draw_task_t *last_cached=NULL;
 
     if(bgType == GES_TYPE_INCLINOMETER) {
         drawInclinometerLvgl(&layer, data);
@@ -1463,8 +1479,23 @@ static void drawGesturePageLvgl(int16_t bgType, const ges_data_t * data)
         bool zero_tapes = bgType == 2 && air_speed_value == 0 && altitude_value == 0 &&
                           TWO_SP_SCALE_LINE_COLOR_LV == TWO_SP_SCALE_TEXT_COLOR_LV;
         if(zero_tapes) static_groups |= 1U << STATIC_GROUP_ZERO_TAPES;
-        if(bgType==2 && gesDirectPresentLvgl && !GES_SECTION_PROFILE_ENABLED){
+        bool paint_tapes=true,paint_dial=true;
+        if(incremental){
             drawing_tiles=&tiles[gesDrawBufferIndexLvgl];
+            if(bgType==3) {
+                static_groups|=HORIZON_WINDOW;
+                horizon_tiles_t *t=drawing_tiles;
+                bool reset=t->groups!=static_groups;
+                uint8_t valid=(data->gps_speed_valid?1:0)|(data->gps_altitude_valid?2:0);
+                int yaw=normalize_yaw(data->yaw);
+                paint_tapes=restore_region(t,HORIZON_SIDE_FIRST,HORIZON_SIDE_END,HORIZON_SIDES,
+                    reset || t->speed!=air_speed_value || t->altitude!=altitude_value || t->valid!=valid);
+                paint_dial=restore_region(t,HORIZON_DIAL_FIRST,40,HORIZON_ALL,reset || t->yaw!=yaw);
+                t->speed=air_speed_value;
+                t->altitude=altitude_value;
+                t->valid=valid;
+                t->yaw=yaw;
+            }
             horizon_begin(drawing_tiles,static_groups);
         }
         if(bgType == 2) {
@@ -1494,17 +1525,17 @@ static void drawGesturePageLvgl(int16_t bgType, const ges_data_t * data)
         bool cached_zero_tapes = zero_tapes && static_overlay_ready();
         GES_PROF_MARK(&layer, GES_PROF_STATIC);
 
-        if(YAW_SP_COMPASS_SHOW_LV == 1) {
+        if(YAW_SP_COMPASS_SHOW_LV == 1 && paint_dial) {
             drawYawRotateSpLvgl(&layer, normalize_yaw(data->yaw), bgType);
         }
         GES_PROF_MARK(&layer, GES_PROF_COMPASS);
 
         /* 顶部航向值始终固定；黑底模式使用黑色框底，其余模式使用深灰框底。 */
-        moveYawLvgl(&layer, normalize_yaw(data->yaw), bgType, 1);
+        if(bgType!=3 || !incremental) moveYawLvgl(&layer, normalize_yaw(data->yaw), bgType, 1);
         GES_PROF_MARK(&layer, GES_PROF_TOP_YAW);
 
         /* 类型 3 的左右刻度条拥有独立深灰背景，与原 bgSprAirSpeed/bgSprAltitude 一致。 */
-        if(bgType == 3) {
+        if(bgType == 3 && paint_tapes) {
             lv_area_t left_bg = {
                 0, TWO_SP_COMPONENT_TOP_LV,
                 TWO_SP_WIDTH_LV - 1, TWO_SP_COMPONENT_TOP_LV + TWO_SP_HEIGHT_LV - 1,
@@ -1519,8 +1550,17 @@ static void drawGesturePageLvgl(int16_t bgType, const ges_data_t * data)
                       lv_color_black(), 0);
         }
 
-        moveAirSpeedGraphLvgl(&layer, LEFT_FLOAT_SP_SHOW_LV == 1 ? air_speed_value : 0, bgType, cached_zero_tapes, data->gps_speed_valid);
-        moveAltitudeGraphLvgl(&layer, RIGHT_FLOAT_SP_SHOW_LV == 1 ? altitude_value : 0, bgType, cached_zero_tapes, data->gps_altitude_valid);
+        if(paint_tapes) {
+            moveAirSpeedGraphLvgl(&layer, LEFT_FLOAT_SP_SHOW_LV == 1 ? air_speed_value : 0, bgType, cached_zero_tapes, data->gps_speed_valid);
+            moveAltitudeGraphLvgl(&layer, RIGHT_FLOAT_SP_SHOW_LV == 1 ? altitude_value : 0, bgType, cached_zero_tapes, data->gps_altitude_valid);
+        }
+        if(bgType==3 && incremental) {
+            // Everything queued so far belongs to the retained side panels
+            // or compass. The top heading and subsequent overlays stay live.
+            last_cached=layer.draw_task_head;
+            while(last_cached && last_cached->next) last_cached=last_cached->next;
+            moveYawLvgl(&layer, normalize_yaw(data->yaw), bgType, 1);
+        }
         GES_PROF_MARK(&layer, GES_PROF_TAPES);
 
         /* 中间动态刻度的可视区域同时受左右控件、皇冠区域和底部罗盘限制。 */
@@ -1604,7 +1644,7 @@ static void drawGesturePageLvgl(int16_t bgType, const ges_data_t * data)
     }
 
     if(tiles[gesDrawBufferIndexLvgl].groups)
-        mark_overlay(&tiles[gesDrawBufferIndexLvgl],&layer);
+        mark_overlay(&tiles[gesDrawBufferIndexLvgl],last_cached ? last_cached->next : layer.draw_task_head);
     lv_canvas_finish_layer(bgSprAllHoriLvgl, &layer);
     GES_PROF_MARK(NULL, GES_PROF_MISC);
     GES_PROF_END_FRAME();

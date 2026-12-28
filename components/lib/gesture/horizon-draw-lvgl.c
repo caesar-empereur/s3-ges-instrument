@@ -1,6 +1,7 @@
 #include "horizon-draw-lvgl.h"
 
 #include <math.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -207,15 +208,41 @@ void drawSkyGroudAngleByCircleLvgl(lv_layer_t * bgSprP, float pitch,
     if(active_tiles) {
         // A linear horizon has its extrema at the corners of a tile.
         float extent=7.5f*fabsf(nx)+5.5f*fabsf(ny)+.01f;
+        const lv_area_t clip=bgSprP->_clip_area;
+        const bool window=(active_tiles->groups&HORIZON_WINDOW)!=0;
         for(int r=0;r<40;r++){
             uint32_t s=0,g=0;
+            uint32_t fixed=0,inside=0;
             for(int c=0;c<30;c++){
+                if(window) {
+                    int x=c*16,y=r*12;
+                    if(x+15<clip.x1 || x>clip.x2 || y+11<clip.y1 || y>clip.y2) {
+                        fixed |= 1u<<c;
+                        continue;
+                    }
+                    // The window shape never moves. Even boundary tiles can
+                    // be reused if the visible sky/ground stayed the same.
+                    float dx=fabsf(x+7.5f-center_x)+7.5f,dy=fabsf(y+5.5f-center_y)+5.5f;
+                    if(x>=clip.x1 && x+15<=clip.x2 && y>=clip.y1 && y+11<=clip.y2 &&
+                       dx*dx+dy*dy<=radius*radius) inside |= 1u<<c;
+                }
                 float dist=nx*(c*16+7.5f-center_x)+ny*(r*12+5.5f-center_y)-pitch_offset;
                 if(dist < -extent) s |= 1u<<c;
                 if(dist > extent) g |= 1u<<c;
             }
             horizon_tiles_t *t=active_tiles;
-            t->redraw[r]=reset_tiles ? ~0u : ~((s&t->sky[r])|(g&t->ground[r]));
+            t->redraw[r]=reset_tiles ? ~0u : ~((s&t->sky[r])|(g&t->ground[r])|(fixed&t->fixed[r]));
+            if(window) {
+                uint32_t mask=t->redraw[r] & ~inside & HORIZON_ALL;
+                while(mask) {
+                    int x=__builtin_ctz(mask);
+                    int n=__builtin_ctz(~(mask>>x));
+                    for(int y=r*12;y<r*12+12;y++)
+                        memset(lv_draw_buf_goto_xy(bgSprP->draw_buf,x*16,y),0,n*16*sizeof(uint16_t));
+                    mask &= ~0u<<(x+n);
+                }
+            }
+            t->fixed[r]=fixed;
             t->sky[r]=s;
             t->ground[r]=g;
         }

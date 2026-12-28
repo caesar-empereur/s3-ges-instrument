@@ -19,9 +19,14 @@ static bool attitude_zero_set[4];
 // Factory UI orientation: USB-C on the left, buttons on the right.
 // Only an explicit saved menu choice overrides these three quarter-turns.
 static uint8_t rotation = 3;
-static uint8_t menu_theme, speed_source = SPEED_GPS;
+static uint8_t menu_theme = MENU_THEME_CLEAR_ID, speed_source = SPEED_GPS;
 static uint8_t attitude_type = 2;
-static uint8_t visible_pages[CONFIG_SAVE_ITEM_COUNT-CONFIG_SAVE_PAGE_FIRST]={1,1,1,1,1,1,1,1,1,1,1};
+// Same order as the pg_* keys below. The G meter remains hidden by gfx_page_available.
+static uint8_t visible_pages[CONFIG_SAVE_ITEM_COUNT-CONFIG_SAVE_PAGE_FIRST]={
+    1, 1, 0, 0, 1, 1, // attitude, slope, map, compass, elevation, GPS
+    0, 0, 0, 1, 1,    // OBD, 3D road, RPM, speed, G meter
+    1,                // flight radar, before attitude on wraparound
+};
 static bool attitude_zero_valid(attitude_angles_t a)
 {
     return isfinite(a.roll) && isfinite(a.pitch) && isfinite(a.yaw)
@@ -64,7 +69,7 @@ static const char * const config_keys[CONFIG_SAVE_ITEM_COUNT] = {
     "rpm_on", "start_sound", "off_sound", "plug_sound", "map_sound", "fix_sound",
     "speed_end", "rpm_end_100", "menu_theme", "speed_src", "att_type",
     "pg_att","pg_slope","pg_map","pg_compass","pg_elevation","pg_gps",
-    "pg_obd","pg_road","pg_rpm","pg_speed","pg_g",
+    "pg_obd","pg_road","pg_rpm","pg_speed","pg_g","pg_radar",
 };
 
 static const char * const config_names[CONFIG_SAVE_ITEM_COUNT] = {
@@ -85,7 +90,7 @@ static const char * const config_names[CONFIG_SAVE_ITEM_COUNT] = {
     "rpm_on", "start_sound", "off_sound", "plug_sound", "map_sound", "fix_sound",
     "speed_end", "rpm_end_100", "menu_theme", "speed_src", "att_type",
     "pg_att","pg_slope","pg_map","pg_compass","pg_elevation","pg_gps",
-    "pg_obd","pg_road","pg_rpm","pg_speed","pg_g",
+    "pg_obd","pg_road","pg_rpm","pg_speed","pg_g","pg_radar",
 };
 
 uint8_t config_speed_unit = KNOT;
@@ -95,7 +100,7 @@ uint8_t config_altitude_source = PRESSURE;
 uint8_t config_beep_enable = CONFIG_BEEP_ENABLE_DEFAULT;
 uint8_t config_beep_volume = CONFIG_BEEP_VOLUME_DEFAULT;
 uint8_t config_fps_display = CONFIG_FPS_DISPLAY_DEFAULT;
-static uint8_t display_brightness = 75;
+static uint8_t display_brightness = BRIGHTNESS_MAX;
 static uint8_t battery_display = BATTERY_DISPLAY_ON;
 uint8_t config_speed_range = CONFIG_SPEED_RANGE_DEFAULT;
 static uint8_t heading_source = HEADING_MAGNETIC;

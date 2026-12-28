@@ -1,5 +1,6 @@
 
 #include "lvgl-display-init.h"
+#include "../radar/radar.h"
 #include "touch_config.h"
 #include "menu-slide.h"
 #include "screen-rotation.h"
@@ -243,9 +244,7 @@ static void stream_frame(const uint16_t *frame){
     for(int y=0;y<480;y+=rows){
         int left=0,right=480,r=y/rows;
         if(!full_present && tiles && tiles->groups==presented.groups){
-            uint32_t same=(tiles->sky[r]&presented.sky[r])|
-                          (tiles->ground[r]&presented.ground[r]);
-            uint32_t dirty=~same & 0x3fffffff;
+            uint32_t dirty=~horizon_same(tiles,&presented,r) & HORIZON_ALL;
             if(!dirty) continue;
             left=16*__builtin_ctz(dirty);
             right=16*(32-__builtin_clz(dirty));
@@ -1395,7 +1394,7 @@ static inline void gfx_loop_yield(void)
 // their original buffers, including the allocation-failure path.
 static void update_async_buffers(){
     if(!async_buffers || slide.from) return;
-    bool active=!direct && (ges_show_type==7 ||
+    bool active=!direct && (ges_show_type==7 || ges_show_type==radar::page ||
                              (ges_show_type==0 && configlvgl_list_visible()));
     bool leaving=ges_show_type!=0 && menu_cache;
     if(active==async_mode && !leaving) return;

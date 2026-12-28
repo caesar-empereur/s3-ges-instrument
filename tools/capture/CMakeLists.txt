@@ -12,6 +12,7 @@ list(FILTER src EXCLUDE REGEX "/(drivers|libs|others|debugging|osal/[^l]|draw/(n
 file(GLOB ui ${A}/font/*.c ${A}/brand/*.c* ${A}/i18n/*.c ${A}/gesture/*.c ${A}/configui/sd-browser-ui.c ${A}/gps/gps-ui-lvgl.cpp ${A}/speed/speed-ui.cpp ${A}/BATTERY/battery-ui.c ${A}/map/map-font-16.c)
 file(WRITE ${CMAKE_BINARY_DIR}/dash.S ".section .rdata\n.global _binary_dash_bin_start\n_binary_dash_bin_start:\n.incbin \"${A}/speed/dash.bin\"\n")
 add_executable(cap main.cpp menu.c radio.c ${src} ${ui} ${CMAKE_BINARY_DIR}/dash.S)
+target_sources(cap PRIVATE ${A}/radar/radar-ui.cpp)
 set_source_files_properties(${CMAKE_BINARY_DIR}/dash.S PROPERTIES COMPILE_OPTIONS "-x;assembler")
 target_sources(cap PRIVATE ${L}/src/libs/bin_decoder/lv_bin_decoder.c ${L}/src/libs/fsdrv/lv_fs_stdio.c ${L}/src/others/observer/lv_observer.c ${A}/configui/config-save.c)
 target_include_directories(cap PRIVATE ${CMAKE_BINARY_DIR} ${A}/map)

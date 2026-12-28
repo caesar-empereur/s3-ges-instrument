@@ -1,6 +1,6 @@
 # S3 DRIVE USB tools for Windows 10/11 (64-bit)
 
-Extract USB-updater.zip before use. The tools run offline with Windows
+Keep all files together in the updater folder. The tools run offline with Windows
 PowerShell 5.1 and .NET Framework. If your PC blocks scripts or dynamic
 compilation, contact your administrator.
 
@@ -12,9 +12,8 @@ trips. Export any fault logs you need before updating. There is no automatic
 rollback. The wrong image may prevent the instrument from starting.
 
 1. Obtain instrument.bin for your exact model from the manufacturer.
-   The ZIP contains the tools only. Put the file next to update-firmware.bat
-   and double-click the script, or drop the BIN file onto it. The script
-   looks in its own folder first, then in the parent folder.
+   Put the file next to update-firmware.bat
+   and double-click the script, or drop the BIN file onto it.
 2. Check the file path and build ID. Close serial monitors and connect the
    instrument directly to your PC with a USB data cable.
 3. Enter the list number or port name (for example, COM47) and press Enter.
@@ -27,6 +26,19 @@ rollback. The wrong image may prevent the instrument from starting.
    disconnecting USB.
 
 For later updates, replace instrument.bin with the new file.
+
+## Batch updates
+
+Use update-batch.bat only with previously provisioned instruments of the
+same model and key batch. The tool cannot identify the encryption key.
+Use a separately powered data hub. Close all serial monitors and disconnect
+unrelated boards. The full erase warning above applies to every selected unit.
+
+- Review the listed ports and serial numbers. R refreshes. Enter cancels.
+- Type UPDATE ALL to start all listed units, or UPDATE 1,3,COM48 for a subset.
+- Up to ten units run at once. Wait for the final summary before unplugging.
+  Each PASS requires startup and asset verification. A results file is saved
+  in the Windows temporary folder. Check failed units individually.
 
 ## Recovery
 

@@ -354,7 +354,7 @@ static const menu_palette_t palettes[] = {
     {I18N_THEME_CYAN,   0x005365, 0x102F37, 0x38E9FA, 0},
     {I18N_THEME_ORANGE, 0x77330B, 0x391F10, 0xFF8C38, 2},
     {I18N_THEME_WHITE,  0xFFFFFF, 0xCBD4DE, 0x50647C, 4},
-    {I18N_THEME_CLEAR,  0x303439, 0x222529, 0x595F66, 5},
+    {I18N_THEME_CLEAR,  0x303439, 0x222529, 0x595F66, MENU_THEME_CLEAR_ID},
 };
 _Static_assert(sizeof(palettes) / sizeof(palettes[0]) == MENU_THEME_OPTIONS, "Check theme indices");
 
@@ -2463,7 +2463,7 @@ static void pages_screen_init(void)
         lv_obj_set_style_pad_all(box,9,0);
         lv_obj_set_size(box,172,50);
         lv_obj_set_style_text_font(box,&lv_font_montserrat_28,LV_PART_INDICATOR);
-        lv_obj_set_pos(box,82+179*(check_count%2),94+70*(check_count/2));
+        lv_obj_set_pos(box,82+179*(check_count%2),90+60*(check_count/2));
         lv_obj_set_state(box,LV_STATE_CHECKED,config_save_get(key));
         lv_obj_add_event_cb(box,page_changed,LV_EVENT_VALUE_CHANGED,(void*)(intptr_t)key);
         checks[check_count++]=box;

@@ -38,6 +38,9 @@ idf_component_register(
     "map/map-ui.cpp"
     "map/map-font-16.c"
     "map/osm-tiles.cpp"
+    "radar/radar-ui.cpp"
+    "radar/radar-feed.cpp"
+    "radar/radar-data.cpp"
 
     "lvgl/lvgl-display-init.cpp"
     "lvgl/fps-monitor.c"
@@ -73,6 +76,7 @@ idf_component_register(
 	esp_wifi
 	esp_netif
     esp_http_client
+    json
     mbedtls
     espressif__libpng
     lwip

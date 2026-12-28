@@ -4,7 +4,7 @@
 void shot(const char *fmt,...);
 void settle(int ms);
 int ges_show_type=8;
-bool gfx_page_available(int index){return index>=0 && index<10;}
+bool gfx_page_available(int index){return index>=0 && index<12 && index!=10;}
 float get_obd_adapter_voltage(void){return 13.8;}
 void show_gesture(void){}
 void lvgl_menu_slide_begin(bool b){}

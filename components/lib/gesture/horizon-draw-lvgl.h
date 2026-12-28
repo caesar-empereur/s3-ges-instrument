@@ -8,11 +8,31 @@
 extern "C" {
 #endif
 
-// Two bit planes per 12-line band. A bit covers 16 pixels horizontally.
-// Both clear means the tile contains graphics or the horizon boundary.
+// A bit covers 16x12 pixels. All planes clear means dynamic content.
+#define HORIZON_WINDOW (1u<<31)
+#define HORIZON_ALL 0x3fffffffu
+// GS3: include the antialiased ends of the marks beyond the 80px tapes.
+#define HORIZON_SIDES (0x3fu | (0x3fu<<24))
+#define HORIZON_SIDE_FIRST 9
+#define HORIZON_SIDE_END 31
+#define HORIZON_DIAL_FIRST 32
 typedef struct {
-    uint32_t sky[40], ground[40], redraw[40], groups;
+    uint32_t sky[40], ground[40], fixed[40], redraw[40], groups;
+    int32_t speed, altitude, yaw;
+    uint8_t valid;
 } horizon_tiles_t;
+static inline uint32_t horizon_same(const horizon_tiles_t *a,const horizon_tiles_t *b,int r)
+{
+    if(!a->groups || a->groups!=b->groups) return 0;
+    uint32_t same=(a->sky[r]&b->sky[r])|(a->ground[r]&b->ground[r]);
+    if(!(a->groups&HORIZON_WINDOW)) return same;
+    uint32_t fixed=a->fixed[r]&b->fixed[r];
+    if(r>=HORIZON_DIAL_FIRST && a->yaw!=b->yaw) fixed=0;
+    if(r>=HORIZON_SIDE_FIRST && r<HORIZON_SIDE_END &&
+       (a->speed!=b->speed || a->altitude!=b->altitude || a->valid!=b->valid))
+        fixed&=~HORIZON_SIDES;
+    return same|fixed;
+}
 const horizon_tiles_t *gesture_tiles_for(const uint16_t *frame);
 void horizon_begin(horizon_tiles_t *tiles, uint32_t groups);
 #define HORIZON_LVGL_SKY_COLOR 0x008080

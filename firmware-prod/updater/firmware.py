@@ -5,7 +5,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 # Source checkout uses the customer folder. Extracted updater uses its own folder.
-RELEASE = HERE.parent / "customer" if (HERE / ".local-build").is_file() else HERE
+RELEASE = HERE.parent / "customer/updater" if (HERE / ".local-build").is_file() else HERE
 FILES = ("instrument.bin",)
 SIZE = 16 << 20
 META = 0x17000  # unallocated sector after NVS
