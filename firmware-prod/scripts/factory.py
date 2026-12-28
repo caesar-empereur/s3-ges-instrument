@@ -74,7 +74,25 @@ def verify_board(board, build):
     print("【验证成功】仪表已启动，固件版本和资源校验通过。")
 
 
-def provision(board, release, key):
+def match_device(rows, choice):
+    choice = choice.strip().upper()
+    matches = [(i, row) for i, row in enumerate(rows, 1)
+               if choice in (str(i), row["port"].upper())]
+    return matches[0] if len(matches) == 1 else None
+
+
+def confirm_write(board, number):
+    # Use the original list number. Never resolve it against a reordered USB list.
+    print(f"目标 {number}. {board.port}   USB 序列号 {board.uid}")
+    choice = input(f"输入 {board.port} 或 {number} 确认整片写入，直接回车取消 > ").strip().upper()
+    if choice not in (board.port.upper(), str(number), board.uid.upper()):
+        return False
+    require([r["uid"] for r in devices() if r["port"].upper() == board.port.upper()] == [board.uid],
+            "设备已拔出或端口对应的仪表已变化，已停止写入")
+    return True
+
+
+def provision(board, release, key, number):
     board.connect(factory=True)
     esp = board.esp
     with tempfile.TemporaryDirectory() as tmp:
@@ -82,8 +100,8 @@ def provision(board, release, key):
         espefuse.main(["--chip","esp32s3","summary","--format","json","--file",str(path)], esp=esp)
         preflight(json.loads(path.read_text()))
     print("将清空整片 Flash，永久烧入共享密钥、锁定加密、关闭 JTAG 并开启安全下载。")
-    print("请确认已备份 flash.key 并接通稳定电源。", board.port, board.uid)
-    if input("输入完整 USB 序列号开始写入整片固件，直接回车取消 > ").strip().lower()!=board.uid:
+    print("请确认已备份 flash.key 并接通稳定电源。")
+    if not confirm_write(board, number):
         print("已取消，未写入固件或密钥。")
         return
     print("[1/3] 正在高速写入整片固件，请勿断电。")
@@ -122,14 +140,15 @@ def choose_device(verify=False):
             print("未检测到仪表。请检查数据线及 USB 端口。")
         for i, row in enumerate(rows, 1):
             print(f"  {i}. {row['port']}   USB 序列号 {row['uid']}")
-        choice = input("选择设备编号，R 重新检测，直接回车退出 > ").strip().lower()
+        choice = input("输入 COM 端口或设备编号，R 重新检测，直接回车退出 > ").strip().lower()
         if choice in ("", "0", "q"):
             return None
         if choice == "r":
             continue
-        if choice in [str(i) for i in range(1, len(rows)+1)]:
-            return rows[int(choice)-1]
-        print("编号无效，请重新选择。")
+        selected = match_device(rows, choice)
+        if selected:
+            return selected
+        print("端口或编号无效，请重新选择。")
 
 
 def main():
@@ -143,8 +162,9 @@ def main():
     args=parser.parse_args()
     if args.verify:
         release = Release.load(IMAGE)
-        target = choose_device(verify=True)
-        if target:
+        selected = choose_device(verify=True)
+        if selected:
+            _, target = selected
             board = Board(**target)
             try:
                 verify_board(board, release.manifest["build"])
@@ -159,21 +179,21 @@ def main():
     print("固件校验通过，构建号", release.manifest["build"])
     print("本次将使用", IMAGE)
     if args.interactive:
-        target = choose_device()
-        if target is None:
+        selected = choose_device()
+        if selected is None:
             print("已退出，未写入设备。")
             return
     elif args.burn:
-        require(bool(args.port), "必须指定 --port COM号")
-        matches=[d for d in devices() if d["port"].upper()==args.port.upper()]
-        require(len(matches)==1, "请核对原生 USB 串口")
-        target=matches[0]
+        require(bool(args.port), "必须指定 --port COM端口或设备编号")
+        selected = match_device(devices(), args.port)
+        require(selected is not None, "请核对原生 USB 串口或设备编号")
     else:
         print("离线检查通过，未连接设备")
         return
+    number, target = selected
     board=Board(**target)
     try:
-        provision(board,release,key)
+        provision(board,release,key,number)
     finally:
         board.close()
 
