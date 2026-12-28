@@ -20,6 +20,7 @@ static bool attitude_zero_set[4];
 // Only an explicit saved menu choice overrides these three quarter-turns.
 static uint8_t rotation = 3;
 static uint8_t menu_theme, speed_source = SPEED_GPS;
+static uint8_t attitude_type = 2;
 static uint8_t visible_pages[CONFIG_SAVE_ITEM_COUNT-CONFIG_SAVE_PAGE_FIRST]={1,1,1,1,1,1,1,1,1,1,1};
 static bool attitude_zero_valid(attitude_angles_t a)
 {
@@ -61,7 +62,7 @@ static const char * const config_keys[CONFIG_SAVE_ITEM_COUNT] = {
     "rotation",
     "slope_on", "slope_pitch", "slope_roll", "speed_on", "speed_limit", "rpm_100",
     "rpm_on", "start_sound", "off_sound", "plug_sound", "map_sound", "fix_sound",
-    "speed_end", "rpm_end_100", "menu_theme", "speed_src",
+    "speed_end", "rpm_end_100", "menu_theme", "speed_src", "att_type",
     "pg_att","pg_slope","pg_map","pg_compass","pg_elevation","pg_gps",
     "pg_obd","pg_road","pg_rpm","pg_speed","pg_g",
 };
@@ -82,7 +83,7 @@ static const char * const config_names[CONFIG_SAVE_ITEM_COUNT] = {
     "rotation",
     "slope_on", "slope_pitch", "slope_roll", "speed_on", "speed_limit", "rpm_100",
     "rpm_on", "start_sound", "off_sound", "plug_sound", "map_sound", "fix_sound",
-    "speed_end", "rpm_end_100", "menu_theme", "speed_src",
+    "speed_end", "rpm_end_100", "menu_theme", "speed_src", "att_type",
     "pg_att","pg_slope","pg_map","pg_compass","pg_elevation","pg_gps",
     "pg_obd","pg_road","pg_rpm","pg_speed","pg_g",
 };
@@ -121,6 +122,7 @@ static uint8_t * config_value_ptr(config_save_item_t item)
         return &visible_pages[item-CONFIG_SAVE_PAGE_FIRST];
     switch(item) {
         case CONFIG_SAVE_SPEED_SOURCE: return &speed_source;
+        case CONFIG_SAVE_ATTITUDE_TYPE: return &attitude_type;
         case CONFIG_SAVE_SPEED_UNIT:
             return &config_speed_unit;
         case CONFIG_SAVE_ALTITUDE_UNIT:
@@ -207,6 +209,7 @@ static bool config_value_is_valid(config_save_item_t item, uint8_t value)
         case CONFIG_SAVE_BEEP_VOLUME:
             return value <= CONFIG_BEEP_VOLUME_MAX;
         case CONFIG_SAVE_ROTATION: return value < 4;
+        case CONFIG_SAVE_ATTITUDE_TYPE: return value==2 || value==3;
         case CONFIG_SAVE_MENU_THEME: return value < MENU_THEME_COUNT;
         case CONFIG_SAVE_BRIGHTNESS: return value >= BRIGHTNESS_MIN && value <= BRIGHTNESS_MAX;
         default:

@@ -3,6 +3,8 @@
 #include "needle.h"
 #include "../font/app-font.h"
 #include "../configui/config-save.h"
+#include "../gesture/gesture-lvgl.h"
+#include "../i18n/i18n.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -86,8 +88,54 @@ uint16_t *pixels,*lower_pixels,*base;
 int cached_index=-1;
 lv_obj_t *lower,*scroll_mark;
 int offset,target;
-lv_obj_t *vin_overlay,*vin_label;
+lv_obj_t *vin_overlay,*vin_label,*vin_title,*vin_hint;
 bool vin_open;
+bool english(){return i18n_get_language()==I18N_LANGUAGE_EN;}
+
+// The original Chinese titles are baked into both OBD backgrounds. Draw
+// only the text strips in English, keeping the existing asset partition.
+void localize_obd(lv_event_t *event){
+    auto obj=static_cast<lv_obj_t*>(lv_event_get_target(event));
+    const int index=obj==lower?6:cached_index;
+    if((index!=5 && index!=6) || !english()) return;
+    struct Tile { const char *title,*unit; };
+    static constexpr Tile tiles[]={
+        {"Clock","UTC+8"},{"Coolant",nullptr},{"Voltage",nullptr},
+        {"Fuel rate",nullptr},{"Drive time","hh : mm : ss"},{"Trip A",nullptr},
+        {"VIN",nullptr},{"Air/fuel ratio","Target AFR"},{"Trip B",nullptr},
+        {"Acceleration",nullptr},{"Braking",nullptr},{"Boost",nullptr},
+        {"Active PIDs","Valid readings"},{"Fault codes","Read only"},{"Speed alert",nullptr},
+        {"Low voltage",nullptr},{"Coolant alert",nullptr},{"RPM alert",nullptr}
+    };
+    auto layer=lv_event_get_layer(event);
+    lv_area_t bounds;
+    lv_obj_get_coords(obj,&bounds);
+    auto strip=[&](int x,int y,int w,int h,const char *text,const lv_font_t *font,
+                   unsigned fg,unsigned bg){
+        lv_area_t box{x-w/2,y-h/2,x+w/2-1,y+h/2-1};
+        const auto &clip=layer->_clip_area;
+        if(box.x2<clip.x1 || box.x1>clip.x2 || box.y2<clip.y1 || box.y1>clip.y2) return;
+        lv_draw_rect_dsc_t rect;
+        lv_draw_rect_dsc_init(&rect);
+        rect.bg_color=lv_color_hex(bg);
+        lv_draw_rect(layer,&rect,&box);
+        lv_draw_label_dsc_t dsc;
+        lv_draw_label_dsc_init(&dsc);
+        dsc.text=text;
+        dsc.font=font;
+        dsc.color=lv_color_hex(fg);
+        dsc.align=LV_TEXT_ALIGN_CENTER;
+        box.y1=y-lv_font_get_line_height(font)/2;
+        lv_draw_label(layer,&dsc,&box);
+    };
+    for(int i=0;i<9;i++){
+        const auto &tile=tiles[(index-5)*9+i];
+        int x=bounds.x1+80+i%3*160,y=bounds.y1+80+i/3*160;
+        strip(x,y-10,140,24,tile.title,&lv_font_montserrat_18,0xd3dee8,0x10161e);
+        if(tile.unit) strip(x,y+54,134,22,tile.unit,&lv_font_montserrat_14,0x97abbf,0x10161e);
+        if(index==5 && i==6) strip(x-7,y+34,86,28,"View",&lv_font_montserrat_18,0x00ffff,0x263849);
+    }
+}
 void hide_vin(){
     if(vin_overlay) lv_obj_add_flag(vin_overlay,LV_OBJ_FLAG_HIDDEN);
     vin_open=false;
@@ -95,8 +143,9 @@ void hide_vin(){
 void update_vin(bool request){
     auto vin=obd::vehicle_vin(request);
     const char *value=vin.status==obd::Vin::ready ? vin.text :
-                      vin.status==obd::Vin::offline ? "未连接" :
-                      vin.status==obd::Vin::failed ? "暂无数据" : "读取中...";
+                      vin.status==obd::Vin::offline ? i18n_get(I18N_RAD_READY) :
+                      vin.status==obd::Vin::failed ? (english()?"No data":"暂无数据") :
+                      (english()?"Reading...":"读取中...");
     if(strcmp(lv_label_get_text(vin_label),value)){
         lv_obj_set_style_text_font(vin_label,vin.status==obd::Vin::ready ?
                                    &lv_font_montserrat_28 : &app_font_22,0);
@@ -129,10 +178,12 @@ void show_vin(){
             lv_obj_align(obj,LV_ALIGN_CENTER,0,y);
             return obj;
         };
-        label("车辆 VIN 码",-53,0xd3dee8);
+        vin_title=label("",-53,0xd3dee8);
         vin_label=label("",0,0x00ffff);
-        label("点按关闭",54,0x97abbf);
+        vin_hint=label("",54,0x97abbf);
     }
+    lv_label_set_text(vin_title,english()?"Vehicle VIN":"车辆 VIN 码");
+    lv_label_set_text(vin_hint,english()?"Tap to close":"点按关闭");
     update_vin(true);
     lv_obj_move_foreground(vin_overlay);
     lv_obj_remove_flag(vin_overlay,LV_OBJ_FLAG_HIDDEN);
@@ -161,6 +212,7 @@ void open_obd(){
         return;
     }
     lower=lv_canvas_create(screen);
+    lv_obj_add_event_cb(lower,localize_obd,LV_EVENT_DRAW_MAIN_END,nullptr);
     lv_canvas_set_buffer(lower,lower_pixels,480,480,LV_COLOR_FORMAT_RGB565);
     lv_obj_remove_flag(lower,lv_obj_flag_t(LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE));
     scroll_mark=lv_obj_create(screen);
@@ -182,6 +234,18 @@ void invalidate(int x1,int y1,int x2,int y2){
 }
 }
 bool speed_theme_action(int page,Choice op){
+    if(page==2){
+        auto preview=ges_layout_preview();
+        if(op==Choice::open) ges_layout_set_preview(ges_layout_type());
+        else if(!preview || op==Choice::none) return false;
+        else if(op==Choice::up || op==Choice::down) ges_layout_set_preview(preview==2?3:2);
+        else if(op==Choice::cancel) ges_layout_set_preview(0);
+        else if(op==Choice::accept){
+            if(config_save_set(CONFIG_SAVE_ATTITUDE_TYPE,preview)) ges_layout_set_preview(0);
+            else ESP_LOGW("dashboard","attitude layout save failed");
+        }
+        return true;
+    }
     if(page==11 && vin_open){
         if(op==Choice::cancel || op==Choice::accept) hide_vin();
         return true;
@@ -198,6 +262,8 @@ bool speed_theme_action(int page,Choice op){
     return true;
 }
 bool speed_theme_touch(int page,int x,int y,int dx,int dy){
+    if(page==2 && ges_layout_preview())
+        return speed_theme_action(page,dashboard::Themes::picker_touch(x,y,dx,dy));
     if(page==11 && canvas && lv_screen_active()==screen){
         if(vin_open){
             if(abs(dx)<=20 && abs(dy)<=20) hide_vin();
@@ -259,6 +325,7 @@ lv_obj_t *speed_ui_get_canvas(){
     }
     ESP_LOGI("dashboard","reserved %u bytes in PSRAM",(unsigned)bytes);
     canvas=lv_canvas_create(screen);
+    lv_obj_add_event_cb(canvas,localize_obd,LV_EVENT_DRAW_MAIN_END,nullptr);
     lv_canvas_set_buffer(canvas,pixels,480,480,LV_COLOR_FORMAT_RGB565);
     lv_obj_remove_flag(canvas,LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(canvas,LV_OBJ_FLAG_CLICKABLE);

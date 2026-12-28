@@ -18,7 +18,7 @@ def firmware_path(filename=None):
         return local
     if parent.is_file():
         return parent
-    raise ValueError("找不到 instrument.bin。请把固件放在 更新固件.bat 旁，或将它拖到 BAT 上。")
+    raise ValueError("找不到 instrument.bin。请把固件放在 update-firmware.bat 旁，或将它拖到 BAT 上。")
 
 
 def select_device():

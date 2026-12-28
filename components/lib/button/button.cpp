@@ -265,7 +265,7 @@ void button_poll(void) {
     }
     Choice op=action==Action::left?Choice::up:action==Action::right?Choice::down:
               action==Action::confirm?Choice::accept:action==Action::back?Choice::cancel:Choice::none;
-    if(action==Action::back && dashboard::Themes::slot(page)>=0 && !speed_theme_action(page,Choice::consume))
+    if(action==Action::back && (page==2 || dashboard::Themes::slot(page)>=0) && !speed_theme_action(page,Choice::consume))
         op=Choice::open;
     if(speed_theme_action(page,op)){
         lvgl_ignore_gfx_gesture_until_release();

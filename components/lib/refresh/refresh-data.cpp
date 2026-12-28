@@ -360,7 +360,8 @@ static void get_gfx_page_centered_position(int screen_type,
 static void draw_gfx_screen_at(int screen_type, int32_t x, int32_t y)
 {
     if(ges_lvgl_is_attitude_type(screen_type)){
-        drawGestureByDataLvgl(screen_type, get_attitude_display_data(), x, y);
+        // Keep a single carousel slot for both flight instrument layouts.
+        drawGestureByDataLvgl(screen_type==2 ? ges_layout_type() : screen_type, get_attitude_display_data(), x, y);
     }
     else if(screen_type == 4){
         compass_lvgl_draw_at(get_compass_heading(), x, y);

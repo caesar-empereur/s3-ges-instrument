@@ -2,7 +2,7 @@
 
 ## 查看运行日志
 
-售后单独发 **customer/故障日志导出工具.zip** 即可。客户解压后双击「导出故障日志.bat」，将生成的 TXT 发回。该工具需要支持 S3DIAG? 的固件，不能读取旧固件的历史故障。请在整片更新前导出。每次发版应在内部按构建号留存匹配的 ELF，用于解析 pc 和 bt 地址，勿将 ELF 发给客户。
+售后单独发 **customer/fault-log-export.zip** 即可。客户解压后双击「export-fault-log.bat」，将生成的 TXT 发回。该工具需要支持 S3DIAG? 的固件，不能读取旧固件的历史故障。请在整片更新前导出。每次发版应在内部按构建号留存匹配的 ELF，用于解析 pc 和 bt 地址，勿将 ELF 发给客户。
 
 客户版 **customer/USB-updater/monitor.bat** 可独立运行，只显示选定的应用日志。更新成功后也会自动进入相同的监视界面，按 Q 退出。脚本由 bundle.py 从更新工具的共享代码生成。内部排查请使用下方的 monitor.cmd。
 
@@ -51,7 +51,7 @@ VS Code 和量产脚本都读取工程根目录的同一份源码。改完代码
 
 新板使用 RAM Stub 压缩传输，写完重新进入 ROM 并核对同一台设备的 MAC 和整片 MD5，再允许写 eFuse。已加密板通过安全下载模式写入，不能运行 Stub。两条路径都按 4 KiB 扇区区分数据和全 FF 空白区。空白区只擦除，仍然重置整片。窗口显示实际传输量及耗时。
 
-客户首次解压 USB-updater.zip 后双击「更新固件.bat」，也可将 BIN 拖到 BAT 上。只需 BAT 和 BIN，使用 Windows 自带的 Windows PowerShell 5.1 和 .NET Framework。发布时同步更新 customer/USB-updater 中的脚本与说明。只重打客户工具包可在 IDF 终端运行 `python firmware-prod/scripts/bundle.py`，客户电脑无需 Python。可使用 `更新固件.bat --check` 离线核对镜像。
+客户首次解压 USB-updater.zip 后双击「update-firmware.bat」，也可将 BIN 拖到 BAT 上。只需 BAT 和 BIN，使用 Windows 自带的 Windows PowerShell 5.1 和 .NET Framework。发布时同步更新 customer/USB-updater 中的脚本与说明。只重打客户工具包可在 IDF 终端运行 `python firmware-prod/scripts/bundle.py`，客户电脑无需 Python。可使用 `update-firmware.bat --check` 离线核对镜像。
 
 ## 新板首次烧录
 

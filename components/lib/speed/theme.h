@@ -17,13 +17,15 @@ struct Themes {
     int caption() const {
         return current==2 ? 4+preview : preview ? 1+preview : current;
     }
-    Choice touch(int page,int x,int y,int dx,int dy) const {
-        if(slot(page)<0) return Choice::none;
-        if(current<0) return Choice::none;
+    static Choice picker_touch(int x,int y,int dx,int dy){
         if(abs(dy)>=45 && abs(dy)>abs(dx)) return dy<0?Choice::up:Choice::down;
         if(abs(dx)>24 || abs(dy)>24) return Choice::consume;
         if(x<87 || x>=393 || y<194 || y>=286) return Choice::cancel;
         return x<164?Choice::up:x>=316?Choice::down:Choice::accept;
+    }
+    Choice touch(int page,int x,int y,int dx,int dy) const {
+        if(slot(page)<0 || current<0) return Choice::none;
+        return picker_touch(x,y,dx,dy);
     }
     void apply(int page,Choice op){
         if(op==Choice::open){

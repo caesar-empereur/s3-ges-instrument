@@ -132,7 +132,7 @@ def choose_device(verify=False):
     if verify:
         print("仅重启并核对加密状态和固件版本，不写入 Flash 或 eFuse。")
     else:
-        print("仅用于首次烧录新板。已加密仪表请双击 更新固件.bat。")
+        print("仅用于首次烧录新板。已加密仪表请双击 update-firmware.bat。")
     print("请关闭串口监视器，使用数据线连接仪表的原生 USB 口。")
     while True:
         rows = devices()

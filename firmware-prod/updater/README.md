@@ -1,28 +1,64 @@
-# 仪表 USB 更新工具（Windows 10/11 x64）
+# S3 DRIVE USB tools for Windows 10/11 (64-bit)
 
-1. 先解压 USB-updater.zip。工具使用 Windows 自带的 Windows PowerShell 5.1 和 .NET Framework，可离线运行，无需安装其他软件。若电脑限制脚本执行或动态编译，请联系管理员。
-2. 把厂家提供的 instrument.bin 放在 BAT 旁，双击「更新固件.bat」。也可把指定的 BIN 文件拖到 BAT 上。工具先查找同目录的 instrument.bin，找不到才查上一级。请核对屏幕显示的文件路径和构建号。
-3. 停稳车辆，关闭串口监视器，使用 USB 数据线直连仪表。输入列表编号或端口（如 COM47），按回车。找不到设备时输入 R 再回车刷新。
-4. 核对型号和端口，输入 Y 再回车才会开始。其他输入取消。整片更新包含程序、图片和语音，会清空设置、配对、标定及未保存的行程，没有自动回滚。
-5. 写入期间请勿断电、拔线或让电脑休眠。看到【更新成功】后，窗口会自动显示运行日志。按 Q 退出后即可拔线。以后只需更换固件文件。
+Extract USB-updater.zip before use. The tools run offline with Windows
+PowerShell 5.1 and .NET Framework. If your PC blocks scripts or dynamic
+compilation, contact your administrator.
 
-请使用厂家为本型号提供的工具和固件。选错固件可能导致仪表无法启动。
+## Update the firmware
 
-若写入时 USB 通信中断，工具会尝试重新连接同一台仪表并重写未完成的段。请等待窗口给出结果。
+Park the vehicle first. A full update replaces the software, images and
+audio. It erases settings, pairings, calibration, fault logs and unsaved
+trips. Export any fault logs you need before updating. There is no automatic
+rollback. The wrong image may prevent the instrument from starting.
 
-- 若写入未完成，原界面可能无法启动。请彻底关机，按住 BOOT 接回 USB 并开机，再松开 BOOT。有 RESET 键时也可按住 BOOT、短按并松开 RESET，再松开 BOOT。使用原来的完整固件重新运行更新工具，重新打开工具会从头更新。
-- 若已写完但未收到启动确认，请先看屏幕。若仍黑屏，拔掉 USB，用电源键彻底关机，等 5 秒后不按 BOOT 正常开机。仍有异常请保留窗口截图联系厂家。
+1. Obtain instrument.bin for your exact model from the manufacturer.
+   The ZIP contains the tools only. Put the file next to update-firmware.bat
+   and double-click the script, or drop the BIN file onto it. The script
+   looks in its own folder first, then in the parent folder.
+2. Check the file path and build ID. Close serial monitors and connect the
+   instrument directly to your PC with a USB data cable.
+3. Enter the list number or port name (for example, COM47) and press Enter.
+   Type R to refresh the list or press Enter with no input to exit.
+4. Check the model and port. Type Y and press Enter to start. Any other
+   input cancels the update.
+5. Keep the instrument powered, leave USB connected and keep the PC awake.
+   If you accidentally select text in the console, press Esc to clear the
+   selection. Wait for [Success]. Press Q to exit the monitor before
+   disconnecting USB.
 
-## 单独查看运行状态
+For later updates, replace instrument.bin with the new file.
 
-接好 USB 数据线，双击 monitor.bat。只连接一台仪表时会自动打开，多台时按提示选择。无需固件文件。窗口显示帧率、姿态传感器、GPS 等应用日志，不会启动更新。按 Q 退出并释放串口，再进行固件更新。
+## Recovery
 
-## 导出故障日志
+If USB communication stops, the tool tries to reconnect to the same device
+and rewrite the unfinished section. Wait for a result before taking action.
 
-车辆停稳后，先导出再升级。无需 SD 卡或固件文件。
+- If writing failed, turn the instrument fully off. Hold BOOT while
+  reconnecting USB and powering on, then release BOOT. If available, you
+  can instead hold BOOT, press and release RESET, then release BOOT.
+  Run the updater again with the same full image. It starts from the beginning.
+- If writing finished but startup was not confirmed, check the display.
+  If it stays blank for 45 seconds, disconnect USB, turn the instrument
+  fully off with the power button, wait 5 seconds and restart without
+  holding BOOT. If the problem persists, send support a screenshot.
 
-1. 用 USB 数据线直连仪表，保持仪表供电，退出 monitor.bat 和其他串口软件。
-2. 双击「导出故障日志.bat」，多台仪表时选择对应的端口。等待出现「已导出」。
-3. 把生成的 S3-faults-日期-时间.txt 发给售后。文件默认在脚本旁，目录不可写时尝试保存到桌面。建议同时说明当时在哪一页、做了什么。
+## Monitor the instrument
 
-工具只读取支持此功能的固件保留的最近 4 条故障摘要，不会重启、清除记录或更新仪表。0 条表示当前没有保留的记录。若固件太旧、无法启动到诊断服务或端口被占用，可能无法导出。整片更新会清空故障记录。
+Connect USB and run monitor.bat to view live logs such as frame rate,
+motion sensor and GPS data. A single instrument is selected automatically.
+If several are connected, select a port. Press Q to release the port before
+updating. Monitoring requires no BIN file and does not start an update.
+
+## Export fault logs
+
+1. Park the vehicle, keep the instrument powered and connect the USB data
+   cable. Close monitor.bat and other serial tools.
+2. Run export-fault-log.bat. Select the port if prompted. Wait for Exported.
+3. Send the S3-faults-YYYYMMDD-HHmmss-fff.txt file to support. Include the
+   screen you were using and what happened. The tool saves the report next
+   to the script or on the desktop if that folder is not writable.
+
+The tool reads up to four recent fault summaries without restarting,
+updating or clearing the instrument. Zero records means none are currently
+stored. No SD card or BIN file is needed. Export requires compatible
+firmware, a running diagnostic service and an available serial port.

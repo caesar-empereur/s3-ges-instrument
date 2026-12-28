@@ -10,7 +10,7 @@
 
 static inline bool ges_lvgl_is_attitude_type(int type)
 {
-    return type == 2 || type == GES_TYPE_INCLINOMETER;
+    return type == 2 || type == 3 || type == GES_TYPE_INCLINOMETER;
 }
 
 #ifdef __cplusplus
@@ -19,12 +19,15 @@ extern "C" {
 
 /**
  * 使用 LVGL 按原 drawGestureByData() 的逻辑绘制姿态页面。
- * bgType: 2=全屏天地背景，8=车载坡度仪；原 type 1、3 暂停使用。
+ * bgType: 2=全屏天地背景，3=独立侧边刻度，8=车载坡度仪。
  */
 bool drawGestureByDataLvgl(int16_t bgType, ges_data_t ges_data, int32_t x, int32_t y);
 bool drawGestureByDataLvglEmbedded(int16_t bgType, ges_data_t ges_data,
                                   lv_obj_t * parent, int32_t x, int32_t y);
 lv_obj_t * ges_lvgl_get_canvas(void);
+uint8_t ges_layout_preview(void);
+void ges_layout_set_preview(uint8_t type);
+uint8_t ges_layout_type(void);
 
 /*
  * 直接送屏模式：开启后姿态 canvas 隐藏，不再由 LVGL 贴图上屏；

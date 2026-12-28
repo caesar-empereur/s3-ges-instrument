@@ -5,7 +5,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "updater"
-BAT = "更新固件.bat"
+BAT = "update-firmware.bat"
 
 
 def monitor_script(source):
@@ -14,10 +14,10 @@ def monitor_script(source):
     shared = rest.split("# BEGIN SHARED CONSOLE\n", 1)[1].split("# END SHARED CONSOLE", 1)[0]
     header = header.split('set "S3_FILE=', 1)[0] + 'set "S3_MODE=monitor"\n' + header[header.index("echo S3 DRIVE"):]
     return header + shared + """
-Write-Host '仪表运行监视，请关闭其他占用串口的软件。'
+Write-Host 'Serial monitor. Close other programs that use this port.'
 $target=Select-Instrument -Auto
 if(!$target) { return }
-if(@(Get-Instruments | Where-Object { $_.Port -eq $target.Port -and $_.Serial -eq $target.Serial }).Count -ne 1) { throw '设备已变化，请重新打开监视器。' }
+if(@(Get-Instruments | Where-Object { $_.Port -eq $target.Port -and $_.Serial -eq $target.Serial }).Count -ne 1) { throw 'Device changed. Reopen monitor.bat.' }
 $link=New-Object IO.Ports.SerialPort($target.Port,115200)
 try {
     $link.DtrEnable=$false
@@ -32,7 +32,7 @@ def export_script(source):
     # Ship one standalone BAT. Only reuse the launcher and USB identification.
     header = source.split('set "S3_FILE=', 1)[0]
     launcher = source[source.index("echo S3 DRIVE"):source.index("Add-Type -TypeDefinition")]
-    launcher = launcher.replace('if not "%RESULT%"=="0" if not "%S3_MODE%"=="check" pause', 'pause')
+    launcher = launcher.replace('if not "%RESULT%"=="0" if not "%S3_MODE%"=="check" call :wait', 'call :wait')
     selection = source.split("# BEGIN SHARED CONSOLE\n", 1)[1].split("function Show-InstrumentLog", 1)[0]
     return header + launcher + selection + (SRC / "export.ps1").read_text(encoding="utf-8")
 
@@ -44,10 +44,12 @@ def bundle(image):
     files = {
         BAT: source.replace("\n", "\r\n").encode(),
         "monitor.bat": monitor_script(source).replace("\n", "\r\n").encode(),
-        "导出故障日志.bat": export_script(source).replace("\n", "\r\n").encode(),
+        "export-fault-log.bat": export_script(source).replace("\n", "\r\n").encode(),
         "README.md": (SRC / "README.md").read_bytes(),
     }
     for name, data in files.items():
+        if not name.isascii() or not data.isascii():
+            raise ValueError(f"Customer tools must use ASCII text: {name}")
         tmp = folder / (name + ".tmp")
         tmp.write_bytes(data)
         tmp.replace(folder / name)
@@ -59,10 +61,10 @@ def bundle(image):
             z.writestr(name, data)
     tmp.replace(path)
     # Support can send this by itself, without the updater or an image.
-    path = image.parent / "故障日志导出工具.zip"
+    path = image.parent / "fault-log-export.zip"
     tmp = path.with_suffix(".zip.tmp")
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("导出故障日志.bat", files["导出故障日志.bat"])
+        z.writestr("export-fault-log.bat", files["export-fault-log.bat"])
     tmp.replace(path)
 
 

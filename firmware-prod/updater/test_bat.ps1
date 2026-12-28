@@ -14,8 +14,31 @@ public class MockRom : S3Rom {
     public MockRom():base(null) {}
     byte[] flash=new byte[16<<20], info=new byte[20];
     int start,end,next,sent,commands;
-    bool interrupt;
+    readonly int[] interruptions={0x61800,0xB5000,0x106400,0x15B400};
+    int interruption,resent;
     static void Assert(bool ok) { if(!ok) throw new Exception("ROM test failed"); }
+    readonly Queue<byte[]> chunks=new Queue<byte[]>();
+    protected override int ReadChunk(byte[] buffer) {
+        if(chunks.Count==0) return 0;
+        byte[] part=chunks.Dequeue();
+        part.CopyTo(buffer,0);
+        return part.Length;
+    }
+    void TestResponses() {
+        // Split an escape sequence, coalesce frames, then skip a stale SYNC.
+        chunks.Enqueue(new byte[]{0xc0,1,3,2,0,0xdb});
+        chunks.Enqueue(new byte[]{0xdc,0,0,0,0,0,0xc0,
+            0xc0,1,8,2,0,0,0,0,0,0,0,0xc0,
+            0xc0,1,2,2,0,0,0,0,0,0,0,0xc0});
+        Response(3,1000);
+        Response(2,1000);
+        chunks.Enqueue(new byte[]{0xc0,1,3,2,0,0,0,0,0,1,2,0xc0});
+        try { Response(3,1000); throw new Exception("Accepted rejected command"); }
+        catch(InvalidDataException) {}
+        chunks.Enqueue(new byte[]{0xc0,1,3});
+        try { Response(3,1000); throw new Exception("Accepted truncated frame"); }
+        catch(IOException) {}
+    }
     protected override byte[] Send(byte op,byte[] b,byte checksum) {
         commands++;
         if(op==20) return info;
@@ -33,14 +56,16 @@ public class MockRom : S3Rom {
             Assert(checksum==239);
             Array.Copy(b,16,flash,next,1024);
             next+=1024; sent+=1024;
-            if(interrupt && next==0x61800) {
-                interrupt=false;
+            if(interruption<interruptions.Length && next==interruptions[interruption]) {
+                interruption++;
+                resent+=next-start;
                 throw new IOException("lost ACK");
             }
         }
         return null;
     }
     public void Test(byte[] image) {
+        TestResponses();
         bool rejected=false;
         try { CheckChip(); } catch(InvalidDataException) { rejected=true; }
         Assert(rejected && commands==1);
@@ -52,12 +77,16 @@ public class MockRom : S3Rom {
         try { WriteImage(image); } catch(InvalidDataException) { rejected=true; }
         Assert(rejected && commands==4);
         image[20]^=1;
-        interrupt=true;
-        try { WriteImage(image); throw new Exception("Missing interruption"); }
-        catch(IOException) { Assert(Address==0x61400); }
-        CheckChip();
+        int checkpoint=0;
+        foreach(int offset in interruptions) {
+            try { WriteImage(image); throw new Exception("Missing interruption"); }
+            catch(IOException) { Assert(Address==offset-1024); }
+            Assert(CompletedGroups>checkpoint);
+            checkpoint=CompletedGroups;
+            CheckChip();
+        }
         WriteImage(image);
-        Assert(sent==ExpectedBytes(image)+0x1800);
+        Assert(sent==ExpectedBytes(image)+resent);
         Assert(start==0 && sent>0 && sent<image.Length);
         for(int i=0;i<image.Length;i++) Assert(flash[i]==image[i]);
         Assert(BitConverter.ToString(Packet(3,new byte[]{192,219},239))==

@@ -22,6 +22,7 @@ static FILE *tile_open(const char *path,const char *mode){
 #include "configui/config-save.h"
 #include "BATTERY/battery-ui.h"
 #include <cstdarg>
+#include <cassert>
 extern "C" void menus();
 bool map_sd_is_mounted(){return true;}
 bool osm_wifi_ready(){return false;}
@@ -54,10 +55,68 @@ int main(int argc,char**argv){
  lv_display_set_buffers(d,buf,nullptr,sizeof buf,LV_DISPLAY_RENDER_MODE_FULL);
  lv_display_set_flush_cb(d,[](lv_display_t *d,const lv_area_t*,uint8_t*){lv_display_flush_ready(d);});
  bool gpsPreview=argc>1 && !strcmp(argv[1],"gps");
- config_language=argc>(gpsPreview?2:1)?1:0;battery_ui_init();configlvgl_ui_init();
- if(!gpsPreview){brand_splash_show();shot("01_boot_logo");system_up_ui_lvgl();}
+ bool panelPreview=argc>1 && !strcmp(argv[1],"panels");
+ config_language=argc>(gpsPreview || panelPreview?2:1)?1:0;battery_ui_init();configlvgl_ui_init();
+ if(!gpsPreview && !panelPreview){brand_splash_show();shot("01_boot_logo");system_up_ui_lvgl();}
 
  gps_data_t g{true,true,true,true,10000,true,20,68,36,22.5431,114.0579,68,72,36,39,118,36,118,12,16,"2026-12-22 10:25:30",32.6};
+ if(panelPreview){
+   using dashboard::Choice;
+   ges_show_type=2;
+   ges_data_t a{};
+   a.roll=18;a.pitch=9;a.yaw=68;
+   a.gps_fix_valid=a.gps_speed_valid=a.gps_altitude_valid=1;
+   a.gps_latitude=g.latitude;a.gps_longitude=g.longitude;
+   a.gps_sat_num=12;a.beidou_sat_num=16;a.air_speed=72;a.air_speed_kont=39;a.altitude=36;a.altitude_feet=118;
+   auto attitude=[&](const char *name){
+     drawGestureByDataLvgl(ges_layout_type(),a,0,0);settle(100);shot(name);
+   };
+   assert(ges_layout_type()==2 && !speed_theme_action(2,Choice::up));
+   attitude("att2");
+   speed_theme_action(2,Choice::open);
+   speed_theme_action(2,Choice::up);
+   assert(ges_layout_type()==3 && config_save_get(CONFIG_SAVE_ATTITUDE_TYPE)==2);
+   attitude("picker");
+   speed_theme_action(2,Choice::accept);
+   assert(ges_layout_type()==3 && !ges_layout_preview());
+   attitude("att3");
+   speed_theme_action(2,Choice::open);
+   speed_theme_action(2,Choice::down);
+   assert(ges_layout_type()==2);
+   speed_theme_action(2,Choice::cancel);
+   assert(ges_layout_type()==3 && !ges_layout_preview());
+   // Firmware sends attitude frames directly, alternating canvas buffers.
+   ges_lvgl_set_direct_present(true);
+   auto direct=[&](){
+     const uint16_t *pixels=nullptr;
+     uint32_t w,h,stride;
+     bool drawn=drawGestureByDataLvgl(ges_layout_type(),a,0,0);
+     bool dirty=ges_lvgl_take_dirty_frame(&pixels,&w,&h,&stride);
+     assert(drawn && dirty && w==480 && h==480 && stride==960);
+     return pixels;
+   };
+   auto plain=direct();
+   memcpy(buf,plain,sizeof buf);
+   speed_theme_action(2,Choice::open);
+   auto overlay=direct();
+   assert(memcmp(buf,overlay,sizeof buf)!=0);
+   speed_theme_action(2,Choice::down);
+   direct();
+   speed_theme_action(2,Choice::cancel);
+   auto restored=direct();
+   assert(!memcmp(buf,restored,sizeof buf));
+   ges_lvgl_set_direct_present(false);
+   ges_show_type=11;
+   auto obdPage=[](const char *name){
+     for(int k=0;k<18;k++){lv_tick_inc(50);speed_ui_draw_at(11,speed,0,0);}
+     settle(100);shot(name);
+   };
+   obdPage("obd");
+   speed_theme_touch(11,80,400,0,0);settle(100);shot("vin");
+   speed_theme_touch(11,240,294,0,0);
+   speed_theme_touch(11,240,400,0,-400);obdPage("details");
+   return 0;
+ }
  if(gpsPreview){
    config_speed_unit=KMH;config_altitude_unit=METER;
    ges_show_type=5;g.altitude=1286;gps_ui_draw_at(g,0,0);settle(150);shot("gps");

@@ -86,6 +86,20 @@ static uint8_t lastAltitudeUnitLvgl = 0xff;
 static bool gesDirectPresentLvgl;
 static bool gesFrameDirtyLvgl;
 static bool gesOverlayDirtyLvgl;
+static uint8_t layout_preview;
+uint8_t ges_layout_preview(void) { return layout_preview; }
+uint8_t ges_layout_type(void) {
+    return layout_preview ? layout_preview : config_save_get(CONFIG_SAVE_ATTITUDE_TYPE);
+}
+void ges_layout_set_preview(uint8_t type) {
+    if(type!=0 && type!=2 && type!=3) return;
+    layout_preview=type;
+    gesOverlayDirtyLvgl=true;
+}
+static void dismiss_layout(lv_event_t *event) {
+    (void)event;
+    if(layout_preview) ges_layout_set_preview(0);
+}
 static char gesOverlayTextLvgl[40];
 
 static int32_t line_width(int32_t rate)
@@ -1037,6 +1051,7 @@ static bool createGesturePageLvgl(void)
     bgSprAllHoriBufferLvgl = gesCanvasBuffersLvgl[0];
 
     gesScreenLvgl = lv_obj_create(NULL);
+    lv_obj_add_event_cb(gesScreenLvgl,dismiss_layout,LV_EVENT_SCREEN_UNLOADED,NULL);
     lv_obj_remove_flag(gesScreenLvgl, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_color(gesScreenLvgl, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(gesScreenLvgl, LV_OPA_COVER, 0);
@@ -1557,6 +1572,23 @@ static void drawGesturePageLvgl(int16_t bgType, const ges_data_t * data)
 
     } /* flight attitude page */
 
+    // The attitude canvas can bypass the LVGL screen compositor. Paint the
+    // chooser into the frame itself so both direct and normal output show it.
+    if(layout_preview && bgType!=GES_TYPE_INCLINOMETER){
+        int cx=GES_SP_W_LV/2, cy=GES_SP_H_LV/2;
+        draw_rect(&layer,(lv_area_t){cx-152,cy-45,cx+152,cy+45},
+                  lv_color_hex(0x151d29),lv_color_hex(0x516075),2);
+        for(int side=-1;side<=1;side+=2){
+            int x=cx+side*114;
+            draw_rect(&layer,(lv_area_t){x-28,cy-28,x+28,cy+28},
+                      lv_color_hex(0x303e51),lv_color_black(),0);
+            draw_label_center(&layer,side<0?LV_SYMBOL_UP:LV_SYMBOL_DOWN,
+                              (point_f_t){x,cy},&lv_font_montserrat_28,lv_color_white());
+        }
+        const bool english=i18n_get_language()==I18N_LANGUAGE_EN;
+        const char *name=bgType==2 ? (english?"Attitude 2":"姿态 2") : (english?"Attitude 3":"姿态 3");
+        draw_label_center(&layer,name,(point_f_t){cx,cy},&app_font_28,lv_color_white());
+    }
     drawOverlayTextLvgl(&layer);
     if(data->attitude_status != 0) {
         const char *status=data->attitude_status==1 ? "KEEP STILL" : "IMU OFFLINE";

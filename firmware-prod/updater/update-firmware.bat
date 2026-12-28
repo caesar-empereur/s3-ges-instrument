@@ -9,10 +9,16 @@ if /i "%~1"=="--check" set "S3_FILE=%~2"
 echo S3 DRIVE - USB
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$ErrorActionPreference='Stop'; try { $s=[IO.File]::ReadAllText($env:S3_SELF); & ([scriptblock]::Create(($s -split '(?m)^::POWERSHELL\r?$',2)[1])) } catch { Write-Host ('[ERROR] '+$_.Exception.GetBaseException().Message); exit 1 }"
 set "RESULT=%errorlevel%"
-if not "%RESULT%"=="0" if not "%S3_MODE%"=="check" pause
+if not "%RESULT%"=="0" if not "%S3_MODE%"=="check" call :wait
+exit /b %RESULT%
+:wait
+echo Press any key to exit...
+pause >nul
 exit /b %RESULT%
 ::POWERSHELL
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+[Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]::GetCultureInfo('en-US')
+[Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 $ProgressPreference='SilentlyContinue'
 Add-Type -TypeDefinition @'
 using System;
@@ -35,12 +41,12 @@ public class S3Rom {
     public static string Verify(byte[] image) {
         const string magic="S3GES-XTS-V2";
         Require(image.Length==Size && Encoding.ASCII.GetString(image,Meta,magic.Length)==magic,
-                "请选择本仪表的 16 MiB 完整固件。");
+                "Select the full 16 MiB firmware image for this instrument.");
         int check=Meta+magic.Length+16;
         using (var sha=SHA256.Create()) {
             sha.TransformBlock(image,0,check,null,0);
             sha.TransformFinalBlock(image,check+32,Size-check-32);
-            for(int i=0;i<32;i++) Require(sha.Hash[i]==image[check+i],"固件校验失败，请重新获取原文件。");
+            for(int i=0;i<32;i++) Require(sha.Hash[i]==image[check+i],"Firmware checksum failed. Download a fresh copy.");
         }
         return BitConverter.ToString(image,check-16,16).Replace("-","").ToLowerInvariant();
     }
@@ -64,31 +70,43 @@ public class S3Rom {
         encoded.Add(0xc0);
         return encoded.ToArray();
     }
-    byte[] Response(byte op,int timeout) {
+    // A read may contain part of a frame or several SYNC replies.
+    readonly byte[] rx=new byte[512];
+    int cursor,available;
+    protected virtual int ReadChunk(byte[] buffer) {
+        return port.Read(buffer,0,buffer.Length);
+    }
+    protected byte[] Response(byte op,int timeout) {
         var t=Stopwatch.StartNew();
         var frame=new List<byte>();
         bool inside=false,escape=false;
         while(t.ElapsedMilliseconds<timeout) {
-            int b=port.ReadByte();
+            if(cursor==available) {
+                cursor=available=0;
+                int count=ReadChunk(rx);
+                if(count<=0) throw new IOException("USB port closed during a response.");
+                available=count;
+            }
+            int b=rx[cursor++];
             if(b==0xc0) {
                 if(inside && frame.Count>=8 && frame[0]==1 && frame[1]==op) {
                     int length=frame[2]+256*frame[3], data=op==0x14?20:0;
                     Require(!escape && frame.Count==length+8 && length>=data+2,
-                            "设备应答长度错误，请核对机型。");
-                    Require(frame[8+data]==0,"设备拒绝命令 "+op.ToString("X2")+"，错误码 "+frame[9+data]);
+                            "Unexpected response length. Check the instrument model.");
+                    Require(frame[8+data]==0,"Device rejected command 0x"+op.ToString("X2")+", error code "+frame[9+data]);
                     return frame.GetRange(8,data).ToArray();
                 }
                 inside=true; escape=false; frame.Clear();
             } else if(inside) {
                 if(escape) {
-                    Require(b==0xdc || b==0xdd,"串口应答损坏。");
+                    Require(b==0xdc || b==0xdd,"Corrupt serial response.");
                     b=b==0xdc?0xc0:0xdb; escape=false;
                 } else if(b==0xdb) { escape=true; continue; }
                 frame.Add((byte)b);
-                Require(frame.Count<4096,"串口应答过长。");
+                Require(frame.Count<4096,"Serial response too long.");
             }
         }
-        throw new TimeoutException("设备应答超时。");
+        throw new TimeoutException("Device response timed out.");
     }
     protected virtual byte[] Send(byte op,byte[] data,byte checksum=0) {
         byte[] packet=Packet(op,data,checksum);
@@ -110,9 +128,10 @@ public class S3Rom {
                 port.RtsEnable=true; port.DtrEnable=false; port.RtsEnable=true; Thread.Sleep(100);
                 port.DtrEnable=false; port.RtsEnable=false; Thread.Sleep(150);
             }
+            cursor=available=0;
             port.DiscardInBuffer();
             try { Send(8,sync); break; }
-            catch(TimeoutException) { if(n==6) throw new TimeoutException("无法同步，请检查 USB 连接和下载模式。"); }
+            catch(TimeoutException) { if(n==6) throw new TimeoutException("Sync failed. Check the USB cable and download mode."); }
         }
         // Remaining SYNC replies are ignored by the opcode filter.
         CheckChip();
@@ -120,7 +139,7 @@ public class S3Rom {
     public void CheckChip() {
         byte[] info=Send(0x14,new byte[0]);
         Require(info.Length==20 && BitConverter.ToUInt32(info,12)==9 && (info[0]&5)==4
-                && info[4]==7 && info[5]==4,"设备与此固件不兼容，已停止更新。请联系售后。");
+                && info[4]==7 && info[5]==4,"Incompatible device. Update stopped. Contact support.");
         Send(0x0d,Words(0,0));
         Send(0x0b,Words(0,Size,65536,Sector,256,65535));
     }
@@ -129,6 +148,7 @@ public class S3Rom {
         return true;
     }
     int completed;
+    public int CompletedGroups { get { return completed; } }
     string activeBuild;
     public int Address { get; private set; }
     public void Reconnect(SerialPort link) {
@@ -138,7 +158,7 @@ public class S3Rom {
     public void WriteImage(byte[] image) {
         string build=Verify(image);
         if(activeBuild==null) activeBuild=build;
-        Require(activeBuild==build,"固件已变化，请重新开始。");
+        Require(activeBuild==build,"Firmware changed. Restart the updater.");
         int index=0;
         var runs=new List<int[]>();
         int total=0,sent=0;
@@ -149,7 +169,7 @@ public class S3Rom {
             runs.Add(new int[]{start,end,blank?0:start==0?2:1});
             if(!blank) total+=end-start;
         }
-        Console.WriteLine("整片 16 MiB，实际传输 {0:F2} MiB，正在擦除空白区…",total/1048576.0);
+        if(completed==0) Console.WriteLine("Full image: 16 MiB. Transfer: {0:F2} MiB. Erasing blank areas...",total/1048576.0);
         // Erase blank runs without sending FF, then write data and finally bootloader.
         for(int pass=0;pass<3;pass++) foreach(int[] run in runs) {
             if(run[2]!=pass) continue;
@@ -174,7 +194,7 @@ public class S3Rom {
                         Send(3,data,checksum);
                     }
                     sent+=size;
-                    Console.Write("\r写入进度 {0:F1}%  ",sent*100.0/total);
+                    Console.Write("\rWriting: {0,5:F1}%  ",sent*100.0/total);
                 }
                 completed=index;
             }
@@ -193,13 +213,13 @@ public class S3Rom {
             log+=port.ReadExisting();
             var match=Regex.Match(log,@"S3GES_READY ([a-f0-9]{8,32}) (ASSETS|ERROR)");
             if(match.Success) {
-                Require(build.StartsWith(match.Groups[1].Value),"启动版本与目标不符。");
-                Require(match.Groups[2].Value=="ASSETS","资源加载失败。");
+                Require(build.StartsWith(match.Groups[1].Value),"The running build does not match the selected firmware.");
+                Require(match.Groups[2].Value=="ASSETS","Failed to load assets.");
                 return;
             }
             if(log.Length>8192) log=log.Substring(log.Length-8192);
         }
-        throw new TimeoutException("未收到启动确认，请检查仪表屏幕与 USB 连接。");
+        throw new TimeoutException("Startup not confirmed. Check the display and USB connection.");
     }
 }
 '@
@@ -219,20 +239,20 @@ function Get-Instruments {
 function Select-Instrument([switch]$Auto) {
     while($true) {
         $rows=@(Get-Instruments)
-        if(!$rows.Count) { Write-Host '未检测到仪表，请连接原生 USB 口。' }
+        if(!$rows.Count) { Write-Host 'No instrument found. Connect to the native USB port.' }
         if($Auto -and $rows.Count -eq 1) { return $rows[0] }
         for($i=0;$i -lt $rows.Count;$i++) { Write-Host ($i+1) $rows[$i].Port 'USB' $rows[$i].Serial }
-        $choice=([string](Read-Host '输入编号或 COM 端口，R 刷新，回车退出')).Trim()
+        $choice=([string](Read-Host 'Enter a number or COM port, R to refresh, or Enter to exit')).Trim()
         if(!$choice -or $choice -in 'Q','0') { return }
         if($choice -eq 'R') { continue }
         for($i=0;$i -lt $rows.Count;$i++) {
             if($choice -in ([string]($i+1)),$rows[$i].Port) { return $rows[$i] }
         }
-        Write-Host '设备无效，请重新选择。'
+        Write-Host 'Invalid selection. Try again.'
     }
 }
 function Show-InstrumentLog($link) {
-    Write-Host '【运行监视】' $link.PortName '按 Q 退出并释放串口。'
+    Write-Host '[Monitor]' $link.PortName 'Press Q to exit and release the port.'
     $link.Encoding=[Text.Encoding]::UTF8
     $pending=''
     try {
@@ -250,7 +270,7 @@ function Show-InstrumentLog($link) {
             if($pending.Length -gt 8192) { $pending='' }
             Start-Sleep -Milliseconds 80
         }
-    } catch { Write-Host '运行监视已中断，请检查 USB 连接后重新打开 monitor.bat。' }
+    } catch { Write-Host 'Monitor disconnected. Check USB and reopen monitor.bat.' }
 }
 # END SHARED CONSOLE
 $base=Split-Path -Parent $env:S3_SELF
@@ -259,73 +279,92 @@ if(!$file) {
     $file=Join-Path $base 'instrument.bin'
     $other=Join-Path (Split-Path -Parent $base) 'instrument.bin'
     if(![IO.File]::Exists($file)) { $file=$other }
-    elseif([IO.File]::Exists($other)) { Write-Host '发现两份固件，优先使用 BAT 同目录的文件。' }
+    elseif([IO.File]::Exists($other)) { Write-Host 'Two images found. Using the one next to the script.' }
 }
-if(![IO.File]::Exists($file)) { throw '找不到 instrument.bin，请把固件放在 BAT 旁或拖到 BAT 上。' }
-Write-Host '固件文件' $file
-if((Get-Item -LiteralPath $file).Length -ne 16777216) { throw '请选择 16 MiB 完整固件。' }
+if(![IO.File]::Exists($file)) { throw 'Missing instrument.bin. Place it next to the script or drop it onto the script.' }
+Write-Host 'Firmware:' $file
+if((Get-Item -LiteralPath $file).Length -ne 16777216) { throw 'Select a full 16 MiB firmware image.' }
 $image=[IO.File]::ReadAllBytes($file)
 $build=[S3Rom]::Verify($image)
-Write-Host '校验通过，构建号' $build
+Write-Host 'Checksum OK. Build:' $build
 if($env:S3_MODE -eq 'check') { return }
-Write-Host '请停稳车辆，关闭串口监视器。'
+Write-Host 'Park the vehicle and close all serial monitors before updating.'
 $target=Select-Instrument
 if(!$target) { return }
-Write-Host '目标' $target.Port $target.Serial '请核对仪表型号与端口。'
-Write-Host '将更新程序、图片和语音，清空设置、配对及标定。写入期间请勿拔线或断电。'
-if((Read-Host '输入 Y 并回车开始更新，其他输入取消') -ne 'Y') { Write-Host '已取消，未写入设备。'; return }
+Write-Host 'Target:' $target.Port $target.Serial 'Check the instrument model and port.'
+Write-Host 'This replaces the firmware, images and audio.'
+Write-Host 'WARNING: This erases settings, pairings, calibration, fault logs and unsaved trips.'
+Write-Host 'Keep power and USB connected. Do not let the PC sleep.'
+if((Read-Host 'Type Y and press Enter to update. Any other input cancels') -ne 'Y') { Write-Host 'Canceled. Nothing was written.'; return }
 $written=$false
 $timer=[Diagnostics.Stopwatch]::StartNew()
-if(@(Get-Instruments | Where-Object { $_.Port -eq $target.Port -and $_.Serial -eq $target.Serial }).Count -ne 1) { throw '设备已变化，请重新选择。' }
+if(@(Get-Instruments | Where-Object { $_.Port -eq $target.Port -and $_.Serial -eq $target.Serial }).Count -ne 1) { throw 'Device changed. Select the instrument again.' }
 $link=New-Object IO.Ports.SerialPort($target.Port,115200)
 try {
-    Write-Host '[1/3] 正在检查设备兼容性…'
+    Write-Host '[1/3] Checking device compatibility...'
     $link.Open()
     $rom=[S3Rom]::new($link)
     $rom.Connect()
-    Write-Host '[2/3] 正在更新整片固件…'
+    Write-Host '[2/3] Updating firmware...'
+    $stalled=0
+    $checkpoint=0
+    $maxRetries=20
     for($retry=0;;$retry++) {
         try {
             $rom.WriteImage($image)
             break
         } catch {
             $reason=$_.Exception.GetBaseException()
-            Write-Host
-            Write-Host ('写入中断，地址 0x{0:X8}，{1}' -f $rom.Address,$reason.Message)
-            if($retry -ge 3 -or ($reason -isnot [IO.IOException] -and $reason -isnot [TimeoutException])) { throw }
+            [Console]::WriteLine()
+            Write-Host ('Write interrupted at 0x{0:X8} after {1:F1} s.' -f $rom.Address,$timer.Elapsed.TotalSeconds)
+            Write-Host $reason.Message
+            if($reason -isnot [IO.IOException] -and $reason -isnot [TimeoutException]) { throw }
+            # Count only fully acknowledged groups, never a partial packet.
+            if($rom.CompletedGroups -gt $checkpoint) {
+                $checkpoint=$rom.CompletedGroups
+                $stalled=0
+            }
+            if($retry -ge $maxRetries -or $stalled -ge 3) {
+                Write-Host 'Retry limit reached. Check the USB cable, port and power before recovery.'
+                throw
+            }
+            $stalled++
             try { $link.Dispose() } catch {}
-            Write-Host '正在重新连接原仪表，请保持供电和 USB 连接。'
+            Write-Host ('Reconnecting ({0}/{1}). Keep power and USB connected.' -f ($retry+1),$maxRetries)
             for($n=0;$n -lt 12;$n++) {
                 Start-Sleep -Milliseconds 500
                 $same=@(Get-Instruments | Where-Object Serial -eq $target.Serial)
                 if($same.Count -eq 1) { break }
             }
-            if($same.Count -ne 1) { throw '未找到原仪表，已停止。' }
+            if($same.Count -ne 1) { throw 'Original instrument not found. Update stopped.' }
             $link=New-Object IO.Ports.SerialPort($same[0].Port,115200)
             $link.Open()
             $rom.Reconnect($link)
         }
     }
-    Write-Host '[3/3] 正在重启并确认版本和资源…'
+    Write-Host '[3/3] Restarting and verifying the build and assets...'
     $written=$true
     $rom.Restart()
 } catch {
-    if($written) { Write-Host '写入已完成，自动重启失败。请断开 USB，彻底关机后正常开机。'; throw }
-    Write-Host '未确认更新成功。若写入中断，屏幕可能暂时无显示。请彻底关机，按住 BOOT 接回 USB 并开机，松开 BOOT 后用同一固件重新运行。'
+    if($written) { Write-Host 'Write complete. Restart failed. Disconnect USB, power off and restart normally.'; throw }
+    Write-Host 'Update not confirmed. An interrupted write may leave the screen blank.'
+    Write-Host 'For recovery, power off. Hold BOOT while reconnecting USB and powering on.'
+    Write-Host 'Release BOOT and run the updater again with the same firmware.'
     throw
 } finally { $link.Dispose() }
-Write-Host '已写完。若 45 秒后仍黑屏，请拔掉 USB，用电源键彻底关机，等 5 秒后不按 BOOT 正常开机。'
+Write-Host 'Write complete. If the screen stays blank for 45 seconds, disconnect USB.'
+Write-Host 'Power off completely, wait 5 seconds and restart without holding BOOT.'
 Start-Sleep -Milliseconds 500
 for($i=0;$i -lt 15;$i++) {
     $found=@(Get-Instruments | Where-Object Serial -eq $target.Serial)
     if($found.Count -eq 1) { break }
     Start-Sleep -Milliseconds 300
 }
-if($found.Count -ne 1) { throw '未找到原设备，请检查 USB 连接。' }
+if($found.Count -ne 1) { throw 'Original device not found. Check the USB connection.' }
 $link=New-Object IO.Ports.SerialPort($found[0].Port,115200)
 try {
     $link.Open()
     [S3Rom]::new($link).Confirm($build)
-    Write-Host ('【更新成功】已确认版本和资源，总耗时 {0:F1} 秒。' -f $timer.Elapsed.TotalSeconds)
+    Write-Host ('[Success] Build and assets verified in {0:F1} seconds.' -f $timer.Elapsed.TotalSeconds)
     Show-InstrumentLog $link
 } finally { $link.Dispose() }

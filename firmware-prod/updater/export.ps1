@@ -1,8 +1,8 @@
-Write-Host '导出仪表故障摘要。请先关闭串口监视器。'
+Write-Host 'Fault log export. Close any other serial monitors first.'
 $target=Select-Instrument -Auto
 if(!$target) { return }
 if(@(Get-Instruments | Where-Object { $_.Port -eq $target.Port -and $_.Serial -eq $target.Serial }).Count -ne 1) {
-    throw '设备已变化，请重新打开导出工具。'
+    throw 'Device changed. Reopen the export tool.'
 }
 $link=New-Object IO.Ports.SerialPort($target.Port,115200)
 $link.DtrEnable=$false
@@ -35,7 +35,7 @@ try {
         }
     }
 } finally { $link.Dispose() }
-if(!$complete) { throw '未收到完整故障摘要。请确认仪表已启动且固件支持导出，关闭其他串口软件后重试。' }
+if(!$complete) { throw 'Incomplete report. Check that the instrument is running and supports fault export. Close other serial tools and retry.' }
 $name='S3-faults-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff')+'.txt'
 $report=@("Exported $(Get-Date -Format o)",$header)+$rows
 if(!$expected) { $report+='No retained fault records.' }
@@ -47,5 +47,5 @@ try {
     $path=Join-Path ([Environment]::GetFolderPath('Desktop')) $name
     [IO.File]::WriteAllLines($path,[string[]]$report)
 }
-Write-Host "已导出 $expected 条故障记录。请把以下 TXT 文件发给售后。"
+Write-Host "Exported $expected fault record(s). Send this TXT file to support."
 Write-Host $path
