@@ -6,6 +6,9 @@ idf_component_register(
     ${APP_FONT_SRCS}
     "font/inclinometer-digits-72.c"
     "font/gps-digits-104.c"
+    "font/gps-digits-124.c"
+    "font/elevation-digits.c"
+    "font/gps-digits-88.c"
 
     "button/button.cpp"
 

@@ -49,13 +49,31 @@ extern "C" void shot(const char *fmt,...){
 }
 #include "boot.inc"
 extern "C" {void colors();extern int batmode;}
-int main(int argc,char**){
+int main(int argc,char**argv){
  setbuf(stdout,nullptr);lv_init();auto d=lv_display_create(480,480);
  lv_display_set_buffers(d,buf,nullptr,sizeof buf,LV_DISPLAY_RENDER_MODE_FULL);
  lv_display_set_flush_cb(d,[](lv_display_t *d,const lv_area_t*,uint8_t*){lv_display_flush_ready(d);});
- config_language=argc>1?1:0;battery_ui_init();configlvgl_ui_init();brand_splash_show();shot("01_boot_logo");system_up_ui_lvgl();
+ bool gpsPreview=argc>1 && !strcmp(argv[1],"gps");
+ config_language=argc>(gpsPreview?2:1)?1:0;battery_ui_init();configlvgl_ui_init();
+ if(!gpsPreview){brand_splash_show();shot("01_boot_logo");system_up_ui_lvgl();}
 
  gps_data_t g{true,true,true,true,10000,true,20,68,36,22.5431,114.0579,68,72,36,39,118,36,118,12,16,"2026-12-22 10:25:30",32.6};
+ if(gpsPreview){
+   config_speed_unit=KMH;config_altitude_unit=METER;
+   ges_show_type=5;g.altitude=1286;gps_ui_draw_at(g,0,0);settle(150);shot("gps");
+   gps_ui_draw_at({},0,0);settle(150);shot("gps_empty");
+   ges_show_type=14;elevation_draw_at(&g,0,0);settle(150);shot("alt_empty");
+   for(int i=0;i<=120;i++){
+     g.altitude=1000+2*i+30*sin(i*.21)+12*sin(i*.64)+44*sin(i*.09);
+     elevation_sample(&g,i*30000u);
+   }
+   elevation_draw_at(&g,0,0);settle(150);shot("alt");
+   for(int h:{9,86,8888,-430,30000}){
+     g.altitude=h;elevation_draw_at(&g,0,0);settle(150);shot("alt_%d",h);
+   }
+   g.fix_valid=false;elevation_draw_at(&g,0,0);settle(150);shot("alt_nofix");
+   return 0;
+ }
  for(int p:{8,2})for(int i:{0,1,2,3,4}){
    ges_show_type=p;ges_data_t a{};a.roll=i==1?18:i==2?-23:0;a.pitch=i==1?9:i==2?-12:0;a.yaw=68;
    a.gps_fix_valid=a.gps_speed_valid=a.gps_altitude_valid=1;a.gps_latitude=g.latitude;a.gps_longitude=g.longitude;

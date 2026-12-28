@@ -16,9 +16,11 @@
 static const char *const zero_keys[4]={CONFIG_ATTITUDE_ZERO_KEY,"zero_90","zero_180","zero_270"};
 static attitude_angles_t attitude_zero[4];
 static bool attitude_zero_set[4];
-static uint8_t rotation;
+// Factory UI orientation: USB-C on the left, buttons on the right.
+// Only an explicit saved menu choice overrides these three quarter-turns.
+static uint8_t rotation = 3;
 static uint8_t menu_theme, speed_source = SPEED_GPS;
-static uint8_t visible_pages[10]={1,1,1,1,1,1,1,1,1,1};
+static uint8_t visible_pages[CONFIG_SAVE_ITEM_COUNT-CONFIG_SAVE_PAGE_FIRST]={1,1,1,1,1,1,1,1,1,1,1};
 static bool attitude_zero_valid(attitude_angles_t a)
 {
     return isfinite(a.roll) && isfinite(a.pitch) && isfinite(a.yaw)
@@ -60,7 +62,7 @@ static const char * const config_keys[CONFIG_SAVE_ITEM_COUNT] = {
     "slope_on", "slope_pitch", "slope_roll", "speed_on", "speed_limit", "rpm_100",
     "rpm_on", "start_sound", "off_sound", "plug_sound", "map_sound", "fix_sound",
     "speed_end", "rpm_end_100", "menu_theme", "speed_src",
-    "pg_att","pg_slope","pg_map","pg_compass","pg_gps",
+    "pg_att","pg_slope","pg_map","pg_compass","pg_elevation","pg_gps",
     "pg_obd","pg_road","pg_rpm","pg_speed","pg_g",
 };
 
@@ -81,7 +83,7 @@ static const char * const config_names[CONFIG_SAVE_ITEM_COUNT] = {
     "slope_on", "slope_pitch", "slope_roll", "speed_on", "speed_limit", "rpm_100",
     "rpm_on", "start_sound", "off_sound", "plug_sound", "map_sound", "fix_sound",
     "speed_end", "rpm_end_100", "menu_theme", "speed_src",
-    "pg_att","pg_slope","pg_map","pg_compass","pg_gps",
+    "pg_att","pg_slope","pg_map","pg_compass","pg_elevation","pg_gps",
     "pg_obd","pg_road","pg_rpm","pg_speed","pg_g",
 };
 

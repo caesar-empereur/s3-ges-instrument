@@ -90,7 +90,8 @@ function Invoke-FontGeneration {
     $characters = Get-UniqueNonAsciiCharacters ($translationRows.zh_cn -join [Environment]::NewLine)
     # These labels are defined directly in the GPS UI, so include their glyphs too.
     $extraCharacters = [string]::Concat([char]0x5317, [char]0x4eac, [char]0x65f6, [char]0x95f4, [char]0x5e74, [char]0x6708, [char]0x65e5, [char]0x6e29, [char]0x5ea6)
-    $characters = Get-UniqueNonAsciiCharacters ($characters + $extraCharacters)
+    # Preserve glyphs used outside translations.csv by the existing firmware.
+    $characters = Get-UniqueNonAsciiCharacters ($characters + $extraCharacters + "误驶错条辆弃束结制于退候仅少合再融")
     if ([string]::IsNullOrWhiteSpace($characters)) {
         throw "No non-ASCII characters found in the zh_cn column of $translationsPath"
     }

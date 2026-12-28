@@ -211,7 +211,7 @@ static void gps_link_screen_init(void);
 static void obd_link_screen_init(void);
 static lv_obj_t *obd_link_screen;
 static void heading_screen_init(void);
-static lv_obj_t *source_screen, *source_list, *pages_screen, *checks[10];
+static lv_obj_t *source_screen, *source_list, *pages_screen, *checks[CONFIG_SAVE_ITEM_COUNT-CONFIG_SAVE_PAGE_FIRST];
 static int check_count;
 static void source_screen_init(void);
 static void pages_screen_init(void);
@@ -2453,7 +2453,7 @@ static void pages_screen_init(void)
     lv_obj_t *page=create_page_shell(&pages_screen);
     create_calibration_text(page,i18n_get(I18N_MENU_PAGES),60,38,360,44,0xFFFFFF);
     check_count=0;
-    for(int i=0;i<10;i++){
+    for(int i=0;i<CONFIG_SAVE_ITEM_COUNT-CONFIG_SAVE_PAGE_FIRST;i++){
         if(!gfx_page_available(i)) continue;
         config_save_item_t key=CONFIG_SAVE_PAGE_FIRST+i;
         lv_obj_t *box=lv_checkbox_create(page);

@@ -87,7 +87,8 @@ static lv_obj_t * rectangle_left_panel = NULL;
 volatile unsigned long start_time = 0;
 
 // Keep stable IDs for assets, audio and saved themes.
-static constexpr int gfx_pages[]={2,GES_TYPE_INCLINOMETER,7,4,5,11,10,9,6,13};
+static constexpr int elevation_page=14;
+static constexpr int gfx_pages[]={2,GES_TYPE_INCLINOMETER,7,4,elevation_page,5,11,10,9,6,13};
 // Keep the G meter's saved slot and renderer, but hide it from navigation and settings.
 static constexpr bool show_g_meter=false;
 static constexpr int page_count=sizeof(gfx_pages)/sizeof(*gfx_pages);
@@ -98,7 +99,7 @@ extern "C" bool gfx_page_available(int i){
     int page=gfx_pages[i];
     if(page==13 && !show_g_meter) return false;
     return !(REFRESH_LAYOUT_RECTANGLE && page==7) &&
-           !(REFRESH_LAYOUT_STRIP && (page==4 || page==5));
+           !(REFRESH_LAYOUT_STRIP && (page==4 || page==5 || page==elevation_page));
 }
 static bool visible(int i){
     return gfx_page_available(i) && config_save_get(config_save_item_t(CONFIG_SAVE_PAGE_FIRST+i));
@@ -368,6 +369,9 @@ static void draw_gfx_screen_at(int screen_type, int32_t x, int32_t y)
     else if(screen_type == 13){
         panels::draw_g(ges_data_curr,millis());
     }
+    else if(screen_type == elevation_page){
+        elevation_draw_at(&gps_data_ref,x,y);
+    }
     else if(screen_type == 5){
         gps_ui_draw_at(gps_data_ref,x,y);
     }
@@ -414,6 +418,7 @@ extern "C" void ges_show_handler(){
 #if !APP_TOUCH_ISOLATION_ENABLED
     ges_data_curr = qmi_read();
     gps_data_ref = get_gps_data();
+    elevation_sample(&gps_data_ref,millis());
     track_recorder_update(gps_data_ref);
 #endif
     ges_data_t alarm_data = get_attitude_display_data();
@@ -586,8 +591,9 @@ extern "C" void ges_show_handler(){
         }
         int64_t ui_start_us = esp_timer_get_time();
         static uint32_t last_gps_draw;
-        const bool draw_gps=ges_show_type==5 && (screen_changed || millis()-last_gps_draw>=250);
-        if(ges_show_type==13 || draw_gps || (!gfx_screen_updated && ges_show_type!=5) || ges_lvgl_is_attitude_type(ges_show_type) || ges_show_type==4){
+        const bool gps_page=ges_show_type==5 || ges_show_type==elevation_page;
+        const bool draw_gps=gps_page && (screen_changed || millis()-last_gps_draw>=250);
+        if(ges_show_type==13 || draw_gps || (!gfx_screen_updated && !gps_page) || ges_lvgl_is_attitude_type(ges_show_type) || ges_show_type==4){
             if(draw_gps) last_gps_draw=millis();
             draw_current_gfx_screen();
             gfx_screen_updated = true;
@@ -611,7 +617,7 @@ extern "C" void ges_show_handler(){
         }
 
         int64_t lvgl_start_us = esp_timer_get_time();
-        if(ges_lvgl_is_attitude_type(ges_show_type) || ges_show_type == 4 || ges_show_type == 5 || ges_show_type==13) {
+        if(ges_lvgl_is_attitude_type(ges_show_type) || ges_show_type == 4 || gps_page || ges_show_type==13) {
             lv_timer_handler();
         }
         uint32_t lvgl_us = (uint32_t)(esp_timer_get_time() - lvgl_start_us);
