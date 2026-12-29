@@ -2145,7 +2145,7 @@ static void gps_link_update(lv_timer_t * timer)
         color = LINK_DIAG_COLOR_ERROR;
     }
     else if(!s.locked) {
-        snprintf(status, sizeof(status), "Scanning baud / no valid NMEA");
+        snprintf(status, sizeof(status), "Waiting for valid NMEA");
         color = LINK_DIAG_COLOR_WARN;
     }
     else if(s.fix_valid) {
@@ -2445,7 +2445,10 @@ static void page_changed(lv_event_t *event)
     for(int i=0;i<check_count;i++) any |= lv_obj_has_state(checks[i],LV_STATE_CHECKED);
     if(!any || !config_save_set(key,enable))
         lv_obj_set_state(box,LV_STATE_CHECKED,config_save_get(key));
-    else audio_beep_play();
+    else {
+        if(!enable) gfx_release_disabled_canvases();
+        audio_beep_play();
+    }
 }
 
 static void pages_screen_init(void)

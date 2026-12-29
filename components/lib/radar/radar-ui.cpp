@@ -238,6 +238,15 @@ static void render(lv_event_t *e){
     }
 }
 } // namespace
+void release_canvas(){
+    if(!screen || lv_screen_active()==screen) return;
+    lv_obj_delete(screen);
+    screen=dial=nullptr;
+    free(background);
+    free(pixels);
+    background=pixels=nullptr;
+    pending=false;
+}
 void draw(uint32_t now){
     static uint32_t tick,report;
     if(!screen){

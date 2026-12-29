@@ -60,6 +60,36 @@ int main(int argc,char**argv){
  lv_display_set_flush_cb(d,[](lv_display_t *d,const lv_area_t*,uint8_t*){lv_display_flush_ready(d);});
  bool gpsPreview=argc>1 && !strcmp(argv[1],"gps");
  bool panelPreview=argc>1 && !strcmp(argv[1],"panels");
+ if(argc>1 && !strcmp(argv[1],"canvases")){
+   config_language=0;
+   battery_ui_init();
+   configlvgl_ui_init();
+   auto idle=lv_screen_active();
+   static uint16_t compass[480*480];
+   for(int cycle=0;cycle<50;++cycle){
+     if(!compass_lvgl_draw_at(135,0,0)) return 1;
+     compass_lvgl_release_canvas(); // Active canvas must remain valid.
+     lv_refr_now(d);
+     if(cycle && memcmp(buf,compass,sizeof buf)) return 2;
+     memcpy(compass,buf,sizeof buf);
+     for(int page:{6,11,10,9}){
+       lv_tick_inc(50);
+       speed_ui_draw_at(page,speed,0,0);
+       speed_ui_release_canvas();
+       lv_refr_now(d);
+     }
+     radar::draw(1000+cycle*100);
+     radar::release_canvas();
+     lv_refr_now(d);
+     lv_screen_load(idle);
+     compass_lvgl_release_canvas();
+     speed_ui_release_canvas();
+     radar::release_canvas();
+     lv_refr_now(d);
+   }
+   puts("50 canvas release/recreate cycles passed");
+   return 0;
+ }
  if(argc>1 && !strcmp(argv[1],"radar")){
    config_language=argc>2; battery_ui_init();configlvgl_ui_init();
    radar::draw(50); settle(70); shot("offline");

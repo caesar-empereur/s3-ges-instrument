@@ -282,6 +282,16 @@ bool speed_theme_touch(int page,int x,int y,int dx,int dy){
     }
     return speed_theme_action(page,themes.touch(page,x,y,dx,dy));
 }
+void speed_ui_release_canvas(){
+    if(!screen || lv_screen_active()==screen) return;
+    close_obd();
+    if(canvas) lv_obj_delete(canvas);
+    canvas=nullptr;
+    heap_caps_free(pixels);
+    heap_caps_free(base);
+    pixels=base=nullptr;
+    cached_index=-1;
+}
 lv_obj_t *speed_ui_get_canvas(){
     if(canvas) return canvas;
     static lv_obj_t *error_label;
@@ -325,6 +335,7 @@ lv_obj_t *speed_ui_get_canvas(){
     }
     ESP_LOGI("dashboard","reserved %u bytes in PSRAM",(unsigned)bytes);
     canvas=lv_canvas_create(screen);
+    lv_obj_move_to_index(canvas,0); // Keep retained theme and VIN overlays above it.
     lv_obj_add_event_cb(canvas,localize_obd,LV_EVENT_DRAW_MAIN_END,nullptr);
     lv_canvas_set_buffer(canvas,pixels,480,480,LV_COLOR_FORMAT_RGB565);
     lv_obj_remove_flag(canvas,LV_OBJ_FLAG_SCROLLABLE);

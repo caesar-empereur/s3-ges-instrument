@@ -21,8 +21,6 @@
 #include "BATTERY/battery-ui.h"
 #include "BATTERY/battery-policy.h"
 #include "gesture/attitude-alarm.h"
-#include "gesture/compass-lvgl.h"
-#include "speed/speed-ui.h"
 static void system_up_bar_anim_cb(void * bar, int32_t value) {
     lv_bar_set_value(static_cast<lv_obj_t *>(bar), value, LV_ANIM_OFF);
 }
@@ -131,10 +129,8 @@ void setup() {
     resources_init(startup_progress, boot_bar);
     lv_bar_set_value(boot_bar, ASSETS_DONE, LV_ANIM_OFF);
     lv_refr_now(nullptr);
-    // Reserve both large contiguous canvases before menus and map tiles
-    // fragment PSRAM. Neither getter switches the active screen.
-    speed_ui_get_canvas();
-    compass_lvgl_get_canvas();
+    // Reserve large contiguous buffers only for enabled pages.
+    gfx_reserve_enabled_canvases();
     recovery::checkpoint(Stage::sensors);
     battery_init();
     battery_ui_init();

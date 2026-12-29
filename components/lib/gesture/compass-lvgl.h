@@ -22,6 +22,7 @@ bool compass_lvgl_draw(int16_t yaw);
 void compass_lvgl_set_heading_status(bool gps_source, bool fix_valid, bool heading_valid);
 
 lv_obj_t * compass_lvgl_get_canvas(void);
+void compass_lvgl_release_canvas(void);
 lv_obj_t * compass_lvgl_get_screen(void);
 
 #ifdef __cplusplus

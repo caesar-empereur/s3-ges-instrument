@@ -248,6 +248,28 @@ static float dashboard_speed(int page,float obd_speed){
     return gps_data_ref.speed_valid ? gps_data_ref.speed_mps*3.6f : NAN;
 }
 static bool is_dashboard(int page){ return page==6 || (page>=9 && page<=12); }
+
+// The four dashboard pages use one background and one shared RGB565 canvas.
+// Use the same visibility predicate as navigation, including layout exclusions.
+static bool page_enabled(int page){
+    for(int i=0;i<page_count;i++)
+        if(gfx_pages[i]==page) return visible(i);
+    return false;
+}
+static bool dashboard_enabled(){
+    for(int i=0;i<page_count;i++)
+        if(is_dashboard(gfx_pages[i]) && visible(i)) return true;
+    return false;
+}
+extern "C" void gfx_reserve_enabled_canvases(){
+    if(dashboard_enabled()) speed_ui_get_canvas();
+    if(page_enabled(4)) compass_lvgl_get_canvas();
+}
+extern "C" void gfx_release_disabled_canvases(){
+    if(!dashboard_enabled()) speed_ui_release_canvas();
+    if(!page_enabled(4)) compass_lvgl_release_canvas();
+    if(!page_enabled(radar::page)) radar::release_canvas();
+}
 extern "C" float get_obd_adapter_voltage(void)
 {
     return obd::snapshot().get(obd::Volts,esp_timer_get_time()/1000);

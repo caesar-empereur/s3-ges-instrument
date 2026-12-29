@@ -24,6 +24,8 @@ void instrument_drawer_close(void);
 void ges_show_handler();       //进入lvgl控制, 此函数检测红屏标记值, 如果不处于红屏状态, 调用 lv_timer_handler();
 extern int ges_show_type;
 bool gfx_page_available(int index);
+void gfx_reserve_enabled_canvases(void);
+void gfx_release_disabled_canvases(void);
 int gfx_next_screen_type(int current);
 int gfx_prev_screen_type(int current);
 int gfx_normalize_screen_type(int current);

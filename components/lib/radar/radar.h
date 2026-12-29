@@ -25,4 +25,5 @@ bool parse(const char *json, View &v, double epoch);
 void update(bool visible,bool fix,float lat,float lon);
 void snapshot(View &out);
 void draw(uint32_t now);
+void release_canvas();
 }

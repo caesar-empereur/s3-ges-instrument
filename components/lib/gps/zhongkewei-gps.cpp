@@ -6,10 +6,8 @@
 #include "driver/uart.h"
 
 static constexpr uart_port_t port=UART_NUM_2;
-static constexpr uint32_t rates[]={PIN_GPS_UART_BAUD,115200,38400,57600,19200,4800,230400};
-static unsigned rate_index;
 static bool ready, locked;
-static uint32_t rate_since, last_nmea;
+static uint32_t last_nmea;
 static Nmea receiver;
 static char sentence[160];
 static size_t length;
@@ -57,7 +55,7 @@ static void gpsDiagPushChar(char c)
 
 void gps_start(){
     uart_config_t cfg={};
-    cfg.baud_rate=rates[0];
+    cfg.baud_rate=PIN_GPS_UART_BAUD;
     cfg.data_bits=UART_DATA_8_BITS;
     cfg.parity=UART_PARITY_DISABLE;
     cfg.stop_bits=UART_STOP_BITS_1;
@@ -70,8 +68,7 @@ void gps_start(){
         return;
     }
     ready=true;
-    ESP_LOGI("GPS","UART2 RX=%d TX=%d scanning NMEA",PIN_UART2_RX,PIN_UART2_TX);
-    rate_since=millis();
+    ESP_LOGI("GPS","UART2 RX=%d TX=%d baud=%u",PIN_UART2_RX,PIN_UART2_TX,(unsigned)PIN_GPS_UART_BAUD);
 }
 
 // Called from the UI thread, including during transitions. Bound work per
@@ -90,7 +87,7 @@ void gps_poll(){
             if(length && receiver.parse(sentence,now)){
                 ++gpsDiagNmeaLines;
                 last_nmea=now;
-                if(!locked) ESP_LOGI("GPS","NMEA locked at %u baud",(unsigned)rates[rate_index]);
+                if(!locked) ESP_LOGI("GPS","Receiving valid NMEA");
                 locked=true;
             }
             length=0;
@@ -99,23 +96,16 @@ void gps_poll(){
         }else length=0;
     }
     if(locked && now-last_nmea>5500){
-        ESP_LOGW("GPS","NMEA stopped, scanning again");
+        ESP_LOGW("GPS","NMEA timeout");
         locked=false;
-        rate_since=now;
         receiver=Nmea{};
-    }
-    if(!locked && now-rate_since>=2400){
-        unsigned next=(rate_index+1)%(sizeof rates/sizeof rates[0]);
-        if(uart_set_baudrate(port,rates[next])==ESP_OK) rate_index=next;
-        uart_flush_input(port);
-        length=gpsDiagCurrentLen=gpsDiagLineCount=gpsDiagLineHead=0;
-        rate_since=now;
+        length=0;
     }
     static uint32_t last_report;
     if(now-last_report>=5000){
         last_report=now;
         ESP_LOGI("GPS","baud=%u bytes=%u NMEA=%u locked=%d fix=%d",
-                 (unsigned)rates[rate_index],(unsigned)gpsDiagRxBytes,(unsigned)gpsDiagNmeaLines,
+                 (unsigned)PIN_GPS_UART_BAUD,(unsigned)gpsDiagRxBytes,(unsigned)gpsDiagNmeaLines,
                  locked && now-last_nmea<=2500,receiver.read(now).fix_valid);
     }
 }
@@ -129,7 +119,7 @@ extern "C" void gps_link_get_status(gps_link_status_t *s){
     *s={};
     s->ready=ready;
     s->locked=locked && now-last_nmea<=2500;
-    s->baud=rates[rate_index];
+    s->baud=PIN_GPS_UART_BAUD;
     s->rx_pin=PIN_UART2_RX;
     s->tx_pin=PIN_UART2_TX;
     s->rx_bytes=gpsDiagRxBytes;

@@ -402,6 +402,19 @@ bool compass_lvgl_draw(int16_t yaw)
     return compass_lvgl_draw_at(yaw, compass_x, compass_y);
 }
 
+void compass_lvgl_release_canvas(void)
+{
+    if(!compass_canvas || lv_screen_active()==compass_screen ||
+       lv_obj_get_parent(compass_canvas)!=compass_screen) return;
+    lv_obj_delete(compass_screen);
+    compass_screen=compass_canvas=NULL;
+    memset(compass_yaw_digits,0,sizeof compass_yaw_digits);
+    heap_caps_free(compass_canvas_buffer);
+    compass_canvas_buffer=NULL;
+    last_yaw=-1;
+    heading_status_dirty=true;
+}
+
 lv_obj_t * compass_lvgl_get_canvas(void)
 {
     return create_compass() ? compass_canvas : NULL;
