@@ -62,9 +62,13 @@ def bundle(image):
         tmp = folder / (name + ".tmp")
         tmp.write_bytes(data)
         tmp.replace(folder / name)
+    # Test the same default lookup customers use when double-clicking.
     for name in (BAT, "update-batch.bat"):
-        subprocess.run([str(folder / name), "--check", str(image)], check=True, timeout=60)
+        subprocess.run([str(folder / name), "--check"], check=True, timeout=60)
 
 
 if __name__ == "__main__":
-    bundle(ROOT / "customer/updater/instrument.bin")
+    import sys
+    sys.path.insert(0, str(SRC))
+    from firmware import ENC_NAME
+    bundle(ROOT / "customer/updater" / ENC_NAME)

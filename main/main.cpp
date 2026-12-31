@@ -25,8 +25,7 @@ static void system_up_bar_anim_cb(void * bar, int32_t value) {
     lv_bar_set_value(static_cast<lv_obj_t *>(bar), value, LV_ANIM_OFF);
 }
 
-// Set to true to restore the logo animation before the progress bar.
-static constexpr bool SHOW_BRAND_SPLASH = false;
+static constexpr bool SHOW_BRAND_SPLASH = true;
 
 static constexpr int32_t PROGRESS_MAX = 1000;
 static constexpr int32_t STARTUP_FIRST = 40;
@@ -122,7 +121,11 @@ void setup() {
     recovery::checkpoint(Stage::display);
     lvgl_display_init();
     i18n_init((i18n_language_t)config_save_get(CONFIG_SAVE_LANGUAGE));
-    if (SHOW_BRAND_SPLASH) brand_splash_show();
+    if (SHOW_BRAND_SPLASH) {
+        recovery::checkpoint(Stage::display);
+        brand_splash_show();
+        recovery::checkpoint(Stage::display);
+    }
     lv_obj_t *boot_bar = startup_screen();
     ESP_LOGI("boot_ui","first frame displayed, loading resources");
     recovery::checkpoint(Stage::resources);

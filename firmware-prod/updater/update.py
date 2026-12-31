@@ -3,22 +3,22 @@ from pathlib import Path
 import sys
 import time
 from device import Board, devices
-from firmware import Release, RELEASE, SIZE, require
+from firmware import ENC_NAME, Release, RELEASE, SIZE, require
 
 
 def firmware_path(filename=None):
     if filename:
         return Path(filename).resolve()
     base = Path(sys.executable).parent if getattr(sys, "frozen", False) else RELEASE
-    local = base / "instrument.bin"
-    parent = base.parent / "instrument.bin"
+    local = base / ENC_NAME
+    parent = base.parent / ENC_NAME
     if local.is_file():
         if parent.is_file():
             print("发现两份固件。默认使用工具旁的文件，若要使用另一份，请将其拖到 BAT 上。")
         return local
     if parent.is_file():
         return parent
-    raise ValueError("找不到 instrument.bin。请把固件放在 update-firmware.bat 旁，或将它拖到 BAT 上。")
+    raise ValueError(f"找不到 {ENC_NAME}。请把固件放在 update-firmware.bat 旁，或将它拖到 BAT 上。")
 
 
 def select_device():

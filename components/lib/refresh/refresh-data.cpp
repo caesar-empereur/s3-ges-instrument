@@ -258,7 +258,7 @@ static bool page_enabled(int page){
 }
 static bool dashboard_enabled(){
     for(int i=0;i<page_count;i++)
-        if(is_dashboard(gfx_pages[i]) && visible(i)) return true;
+        if(is_dashboard(gfx_pages[i]) && gfx_pages[i]<=10 && visible(i)) return true;
     return false;
 }
 extern "C" void gfx_reserve_enabled_canvases(){

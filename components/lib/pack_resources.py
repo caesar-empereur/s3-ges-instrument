@@ -10,15 +10,15 @@ FRAME = 480 * 480 * 2
 
 
 def pack(dash):
-    # Seven RGB565 backgrounds, then the original glyphs, points, captions and gear tiles.
-    tail = dash[7 * FRAME:]
+    # Five RGB565 backgrounds, then the original glyphs, points, captions and gear tiles.
+    tail = dash[5 * FRAME:]
     table = 11 * 96 * 160 + 13 * 30 * 48
     length = struct.unpack_from("<I", tail, table + 1080 * 4)[0]
     if table + 1081 * 4 + ((length + 3) & ~3) + 7 * 152 * 64 * 2 + 12 * 152 * 96 * 2 != len(tail):
         raise ValueError("unexpected dashboard layout")
     data = bytearray()
     offsets = [0]
-    for i in range(7):
+    for i in range(5):
         pixels = struct.iter_unpack("<H", dash[i * FRAME:(i + 1) * FRAME])
         for (color,), run in groupby(pixels):
             count = sum(1 for _ in run)

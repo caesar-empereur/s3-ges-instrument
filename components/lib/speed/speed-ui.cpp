@@ -16,9 +16,12 @@
 #else
 // Desktop capture tool uses the original binary.
 extern const uint8_t dash_bin_start[] asm("_binary_dash_bin_start");
-static const uint8_t *resource_atlas(){return dash_bin_start+7*dashboard::bytes;}
+static const uint8_t *resource_atlas(){
+    if(std::getenv("S3_CAPTURE_NO_DASH")) return nullptr;
+    return dash_bin_start+dashboard::background_count*dashboard::bytes;
+}
 static bool resource_background(unsigned index,uint16_t *out){
-    if(index>=7 || !out) return false;
+    if(index>=dashboard::background_count || !out) return false;
     memcpy(out,dash_bin_start+dashboard::bytes*index,dashboard::bytes);
     return true;
 }
@@ -84,58 +87,25 @@ void show_picker(){
     lv_image_set_src(caption,&image);
     lv_obj_remove_flag(popup,LV_OBJ_FLAG_HIDDEN);
 }
-uint16_t *pixels,*lower_pixels,*base;
+uint16_t *pixels,*base;
 int cached_index=-1;
-lv_obj_t *lower,*scroll_mark;
+// OBD lives on its own screen. No bitmap, external digit atlas or canvas is needed.
+lv_obj_t *obd_screen,*grid,*scroll_mark;
+lv_obj_t *titles[18],*values[18];
 int offset,target;
 lv_obj_t *vin_overlay,*vin_label,*vin_title,*vin_hint;
 bool vin_open;
 bool english(){return i18n_get_language()==I18N_LANGUAGE_EN;}
 
-// The original Chinese titles are baked into both OBD backgrounds. Draw
-// only the text strips in English, keeping the existing asset partition.
-void localize_obd(lv_event_t *event){
-    auto obj=static_cast<lv_obj_t*>(lv_event_get_target(event));
-    const int index=obj==lower?6:cached_index;
-    if((index!=5 && index!=6) || !english()) return;
-    struct Tile { const char *title,*unit; };
-    static constexpr Tile tiles[]={
-        {"Clock","UTC+8"},{"Coolant",nullptr},{"Voltage",nullptr},
-        {"Fuel rate",nullptr},{"Drive time","hh : mm : ss"},{"Trip A",nullptr},
-        {"VIN",nullptr},{"Air/fuel ratio","Target AFR"},{"Trip B",nullptr},
-        {"Acceleration",nullptr},{"Braking",nullptr},{"Boost",nullptr},
-        {"Active PIDs","Valid readings"},{"Fault codes","Read only"},{"Speed alert",nullptr},
-        {"Low voltage",nullptr},{"Coolant alert",nullptr},{"RPM alert",nullptr}
-    };
-    auto layer=lv_event_get_layer(event);
-    lv_area_t bounds;
-    lv_obj_get_coords(obj,&bounds);
-    auto strip=[&](int x,int y,int w,int h,const char *text,const lv_font_t *font,
-                   unsigned fg,unsigned bg){
-        lv_area_t box{x-w/2,y-h/2,x+w/2-1,y+h/2-1};
-        const auto &clip=layer->_clip_area;
-        if(box.x2<clip.x1 || box.x1>clip.x2 || box.y2<clip.y1 || box.y1>clip.y2) return;
-        lv_draw_rect_dsc_t rect;
-        lv_draw_rect_dsc_init(&rect);
-        rect.bg_color=lv_color_hex(bg);
-        lv_draw_rect(layer,&rect,&box);
-        lv_draw_label_dsc_t dsc;
-        lv_draw_label_dsc_init(&dsc);
-        dsc.text=text;
-        dsc.font=font;
-        dsc.color=lv_color_hex(fg);
-        dsc.align=LV_TEXT_ALIGN_CENTER;
-        box.y1=y-lv_font_get_line_height(font)/2;
-        lv_draw_label(layer,&dsc,&box);
-    };
-    for(int i=0;i<9;i++){
-        const auto &tile=tiles[(index-5)*9+i];
-        int x=bounds.x1+80+i%3*160,y=bounds.y1+80+i/3*160;
-        strip(x,y-10,140,24,tile.title,&lv_font_montserrat_18,0xd3dee8,0x10161e);
-        if(tile.unit) strip(x,y+54,134,22,tile.unit,&lv_font_montserrat_14,0x97abbf,0x10161e);
-        if(index==5 && i==6) strip(x-7,y+34,86,28,"View",&lv_font_montserrat_18,0x00ffff,0x263849);
-    }
-}
+struct Tile { const char *zh,*en,*unit; };
+constexpr Tile tiles[]={
+    {"时钟","Clock",""},{"水温","Coolant","°C"},{"电压","Voltage","V"},
+    {"油耗","Fuel rate","L/h"},{"行驶时间","Drive time",""},{"里程 A","Trip A","km"},
+    {"车辆 VIN","VIN",""},{"空燃比","Air/fuel ratio",""},{"里程 B","Trip B","km"},
+    {"加速测试","Acceleration","s"},{"刹车测试","Braking","s"},{"涡轮增压","Boost","kPa"},
+    {"有效 PID","Active PIDs",""},{"故障码","Fault codes",""},{"超速报警","Speed alert","km/h"},
+    {"低压报警","Low voltage","V"},{"水温报警","Coolant alert","°C"},{"转速报警","RPM alert","RPM"}
+};
 void hide_vin(){
     if(vin_overlay) lv_obj_add_flag(vin_overlay,LV_OBJ_FLAG_HIDDEN);
     vin_open=false;
@@ -154,7 +124,7 @@ void update_vin(bool request){
 }
 void show_vin(){
     if(!vin_overlay){
-        vin_overlay=lv_obj_create(screen);
+        vin_overlay=lv_obj_create(obd_screen);
         lv_obj_remove_style_all(vin_overlay);
         lv_obj_set_size(vin_overlay,480,480);
         lv_obj_remove_flag(vin_overlay,LV_OBJ_FLAG_SCROLLABLE);
@@ -189,47 +159,102 @@ void show_vin(){
     lv_obj_remove_flag(vin_overlay,LV_OBJ_FLAG_HIDDEN);
     vin_open=true;
 }
-void layout_obd(int pos){
-    lv_obj_set_y(canvas,-pos);
-    lv_obj_set_y(lower,480-pos);
-    lv_obj_set_y(scroll_mark,22+pos*218/480);
-}
-void close_obd(){
-    hide_vin();
-    if(!lower) return;
-    lv_obj_delete(lower);
-    lv_obj_delete(scroll_mark);
-    heap_caps_free(lower_pixels);
-    lower=nullptr;
-    lower_pixels=nullptr;
-}
-void open_obd(){
-    offset=target=0;
-    if(lower){layout_obd(0); return;}
-    lower_pixels=(uint16_t*)heap_caps_malloc(480*480*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(!lower_pixels){
-        ESP_LOGW("dashboard","OBD using shared canvas");
-        return;
+void init_obd(){
+    obd_screen=lv_obj_create(nullptr);
+    lv_obj_remove_style_all(obd_screen);
+    lv_obj_set_style_bg_color(obd_screen,lv_color_hex(0x030608),0);
+    lv_obj_set_style_bg_opa(obd_screen,LV_OPA_COVER,0);
+    lv_obj_remove_flag(obd_screen,LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(obd_screen,[](lv_event_t*){hide_vin();},LV_EVENT_SCREEN_UNLOADED,nullptr);
+    grid=lv_obj_create(obd_screen);
+    lv_obj_remove_style_all(grid);
+    lv_obj_set_size(grid,480,960);
+    lv_obj_remove_flag(grid,lv_obj_flag_t(LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE));
+    for(int i=0;i<18;i++){
+        auto card=lv_obj_create(grid);
+        lv_obj_remove_style_all(card);
+        lv_obj_set_pos(card,4+i%3*160,4+i/3*160);
+        lv_obj_set_size(card,152,152);
+        lv_obj_set_style_radius(card,18,0);
+        lv_obj_set_style_bg_color(card,lv_color_hex(0x101820),0);
+        lv_obj_set_style_bg_opa(card,LV_OPA_COVER,0);
+        lv_obj_remove_flag(card,lv_obj_flag_t(LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE));
+        titles[i]=lv_label_create(card);
+        lv_obj_set_style_text_color(titles[i],lv_color_hex(0xb2c7d9),0);
+        lv_obj_align(titles[i],LV_ALIGN_CENTER,0,-29);
+        values[i]=lv_label_create(card);
+        lv_obj_align(values[i],LV_ALIGN_CENTER,0,18);
     }
-    lower=lv_canvas_create(screen);
-    lv_obj_add_event_cb(lower,localize_obd,LV_EVENT_DRAW_MAIN_END,nullptr);
-    lv_canvas_set_buffer(lower,lower_pixels,480,480,LV_COLOR_FORMAT_RGB565);
-    lv_obj_remove_flag(lower,lv_obj_flag_t(LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE));
-    scroll_mark=lv_obj_create(screen);
+    scroll_mark=lv_obj_create(obd_screen);
     lv_obj_remove_style_all(scroll_mark);
-    lv_obj_set_size(scroll_mark,4,218);
-    lv_obj_set_x(scroll_mark,473);
+    lv_obj_set_size(scroll_mark,3,218);
+    lv_obj_set_x(scroll_mark,476);
     lv_obj_set_style_bg_color(scroll_mark,lv_color_hex(0xffb629),0);
     lv_obj_set_style_bg_opa(scroll_mark,LV_OPA_COVER,0);
-    layout_obd(0);
 }
-void invalidate_obd(int x1,int y1,int x2,int y2){
-    int y=480-offset;
-    lv_area_t area{x1,y1+y,x2,y2+y};
-    lv_obj_invalidate_area(lower,&area);
+void draw_obd(int page,float speed,int x,int y){
+    static int last_page;
+    static bool last_en;
+    static int64_t next;
+    static dashboard::Frame prior[2];
+    if(!obd_screen) init_obd();
+    const bool en=english();
+    bool entering=lv_screen_active()!=obd_screen || last_page!=page || last_en!=en;
+    const int64_t us=esp_timer_get_time();
+    if(!entering && us<next) return;
+    next=us+25000;
+    if(entering){
+        last_page=page;
+        last_en=en;
+        offset=target=page==12?480:0;
+        hide_vin();
+        for(int i=0;i<18;i++){
+            lv_obj_set_style_text_font(titles[i],en?&lv_font_montserrat_18:&app_font_22,0);
+            lv_label_set_text_static(titles[i],en?tiles[i].en:tiles[i].zh);
+        }
+        if(lv_screen_active()!=obd_screen) lv_screen_load(obd_screen);
+    }
+    if(offset!=target) offset+=std::clamp(target-offset,-64,64);
+    lv_obj_set_pos(grid,x,y-offset);
+    lv_obj_set_y(scroll_mark,22+offset*218/480);
+    const auto sample=obd::snapshot();
+    const auto utc=time(nullptr);
+    for(int row=0;row<2;row++){
+        auto f=dashboard::compose(5+row,speed,sample,us/1000,utc,
+            config_save_get(CONFIG_SAVE_SPEED_LIMIT),100*config_save_get(CONFIG_SAVE_RPM_HUNDREDS));
+        auto &old=prior[row];
+        if(!entering && f==old) continue;
+        for(int i=0;i<9;i++){
+            const unsigned mask=1u<<i;
+            if(!entering && !strcmp(f.field[i],old.field[i]) && !((f.alarm^old.alarm)&mask)) continue;
+            int k=row*9+i;
+            auto label=values[k];
+            lv_obj_set_style_text_color(label,lv_color_hex(f.alarm&mask?dashboard::RED:
+                                        k==6?dashboard::CYAN:dashboard::WHITE),0);
+            if(k==6){
+                lv_obj_set_style_text_font(label,&app_font_22,0);
+                lv_label_set_text_static(label,en?"View":"点击查看");
+                continue;
+            }
+            char text[24];
+            auto unit=tiles[k].unit;
+            snprintf(text,sizeof text,"%s%s%s",f.field[i],*unit?" ":"",unit);
+            const lv_font_t *font=&lv_font_montserrat_40;
+            for(auto size:{&lv_font_montserrat_28,&lv_font_montserrat_22,&lv_font_montserrat_18}){
+                lv_point_t extent;
+                lv_text_get_size(&extent,text,font,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+                if(extent.x<=144) break;
+                font=size;
+            }
+            lv_obj_set_style_text_font(label,font,0);
+            lv_label_set_text(label,text);
+        }
+        old=f;
+    }
+    if(vin_open) update_vin(false);
 }
 void invalidate(int x1,int y1,int x2,int y2){
-    lv_area_t area{x1,y1-offset,x2,y2-offset};
+    lv_area_t area{x1,y1,x2,y2};
     lv_obj_invalidate_area(canvas,&area);
 }
 }
@@ -264,12 +289,12 @@ bool speed_theme_action(int page,Choice op){
 bool speed_theme_touch(int page,int x,int y,int dx,int dy){
     if(page==2 && ges_layout_preview())
         return speed_theme_action(page,dashboard::Themes::picker_touch(x,y,dx,dy));
-    if(page==11 && canvas && lv_screen_active()==screen){
+    if(page==11 && obd_screen && lv_screen_active()==obd_screen){
         if(vin_open){
             if(abs(dx)<=20 && abs(dy)<=20) hide_vin();
             return true;
         }
-        if((!lower || offset==target) && dashboard::vin_tap(x,y,dx,dy,lower?offset:target)){
+        if(offset==target && dashboard::vin_tap(x,y,dx,dy,offset)){
             show_vin();
             return true;
         }
@@ -277,14 +302,13 @@ bool speed_theme_touch(int page,int x,int y,int dx,int dy){
     if(page==11 && abs(dy)>abs(dx) && abs(dy)>=40){
         if((dy>0 && y<=54) || (dy<0 && y>=440)) return false;
         int rows=std::clamp((abs(dy)+70)/140,1,3);
-        target=lower?std::clamp(target+(dy<0?rows:-rows)*160,0,480):(dy<0?480:0);
+        target=std::clamp(target+(dy<0?rows:-rows)*160,0,480);
         return true;
     }
     return speed_theme_action(page,themes.touch(page,x,y,dx,dy));
 }
 void speed_ui_release_canvas(){
     if(!screen || lv_screen_active()==screen) return;
-    close_obd();
     if(canvas) lv_obj_delete(canvas);
     canvas=nullptr;
     heap_caps_free(pixels);
@@ -299,7 +323,6 @@ lv_obj_t *speed_ui_get_canvas(){
     if(!screen){
         settings(false);
         screen=lv_obj_create(nullptr);
-        lv_obj_add_event_cb(screen,[](lv_event_t*){close_obd();},LV_EVENT_SCREEN_UNLOADED,nullptr);
         lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_bg_color(screen,lv_color_black(),0);
     }
@@ -335,14 +358,14 @@ lv_obj_t *speed_ui_get_canvas(){
     }
     ESP_LOGI("dashboard","reserved %u bytes in PSRAM",(unsigned)bytes);
     canvas=lv_canvas_create(screen);
-    lv_obj_move_to_index(canvas,0); // Keep retained theme and VIN overlays above it.
-    lv_obj_add_event_cb(canvas,localize_obd,LV_EVENT_DRAW_MAIN_END,nullptr);
+    lv_obj_move_to_index(canvas,0); // Keep retained theme overlays above it.
     lv_canvas_set_buffer(canvas,pixels,480,480,LV_COLOR_FORMAT_RGB565);
     lv_obj_remove_flag(canvas,LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(canvas,LV_OBJ_FLAG_CLICKABLE);
     return canvas;
 }
 void speed_ui_draw_at(int page,float speed,int32_t x,int32_t y){
+    if(page==11 || page==12){draw_obd(page,speed,x,y); return;}
     static int previous=-1;
     static uint32_t last;
     static dashboard::Needle needle;
@@ -364,12 +387,7 @@ void speed_ui_draw_at(int page,float speed,int32_t x,int32_t y){
     if(next<=now_us) next+=period;
     uint32_t elapsed=now-last;
     last=now;
-    if(entering){
-        if(page==11) open_obd();
-        else { close_obd(); offset=target=0; }
-    }
-    const int index=page==6 ? config_save_get(CONFIG_SAVE_SPEED_RANGE) :
-                    page==11 && !lower && target ? 6 : page-6;
+    const int index=page==6 ? config_save_get(CONFIG_SAVE_SPEED_RANGE) : page-6;
     if(cached_index!=index){
         if(!resource_background(index,base)) return;
         cached_index=index;
@@ -396,23 +414,6 @@ void speed_ui_draw_at(int page,float speed,int32_t x,int32_t y){
         else if(speed>0) phase=fmodf(phase+std::min<uint32_t>(elapsed,80)*std::min(1.3f,speed*.006f),256.f);
         frame.road=int(phase);
     }
-    if(page==11 && lower){
-        static dashboard::Frame old_lower;
-        if(offset!=target){
-            int step=std::clamp(int(elapsed)*2,16,112);
-            offset+=std::clamp(target-offset,-step,step);
-            layout_obd(offset);
-        }
-        auto details=dashboard::compose(6,speed,sample,now,time(nullptr),
-            config_save_get(CONFIG_SAVE_SPEED_LIMIT),100*config_save_get(CONFIG_SAVE_RPM_HUNDREDS));
-        if(entering || !(details==old_lower)){
-            // Decode straight into the detail canvas. No second 450 KiB backing image.
-            if(!resource_background(6,lower_pixels)) return;
-            dashboard::render_layers(lower_pixels,lower_pixels,resource_atlas(),details,nullptr,invalidate_obd);
-            old_lower=details;
-        }
-    }
-    if(vin_open) update_vin(false);
     if(!entering && frame==prior) return;
     if(entering){
         lv_obj_set_pos(canvas,x,y);

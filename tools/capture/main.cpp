@@ -25,18 +25,21 @@ void radar::snapshot(View &v){ v=preview; }
 #include "configui/configlvgl.h"
 #include "configui/config-save.h"
 #include "BATTERY/battery-ui.h"
+#include "refresh/instrument-panels.h"
 #include <cstdarg>
 #include <cassert>
 extern "C" void menus();
 bool map_sd_is_mounted(){return true;}
-bool osm_wifi_ready(){return false;}
+static bool map_connected;
+bool osm_wifi_ready(){return map_connected;}
 bool osm_active(const char*){return false;}
 bool osm_request(const char*){return false;}
 bool osm_complete(){return false;}
 bool osm_backoff(){return false;}
 bool osm_take(char*,uint16_t**,bool*){return false;}
 static float speed=72,rpm=2400;
-obd::Vin obd::vehicle_vin(bool){return {Vin::ready,"1M8GDM9AXKP042788"};}
+static obd::Vin::Status vin_demo=obd::Vin::ready;
+obd::Vin obd::vehicle_vin(bool){return {vin_demo,"1M8GDM9AXKP042788"};}
 obd::Sample obd::snapshot(){
  if(speed<0)return {};
  Sample s{{speed,rpm,88,13.8,76,5.6,1,138,101,0}};
@@ -90,6 +93,13 @@ int main(int argc,char**argv){
    puts("50 canvas release/recreate cycles passed");
    return 0;
  }
+ if(argc>1 && !strcmp(argv[1],"brand")){
+   config_language=argc>2;
+   i18n_init((i18n_language_t)config_language);
+   brand_splash_show();
+   shot(argc>2?"brand_en":"brand_zh");
+   return 0;
+ }
  if(argc>1 && !strcmp(argv[1],"radar")){
    config_language=argc>2; battery_ui_init();configlvgl_ui_init();
    radar::draw(50); settle(70); shot("offline");
@@ -137,10 +147,25 @@ int main(int argc,char**argv){
    preview.gps=false;
    radar::draw(11700);settle(70);shot("ip");
    radar::draw(80000);settle(70);shot("stale");
+   preview.count=0;
+   preview.stamp=81000;
+   for(auto state:{radar::State::Clock,radar::State::Locating,radar::State::Fetching,
+                   radar::State::Ready,radar::State::Error,radar::State::Limited}){
+     preview.state=state;
+     preview.gps=state!=radar::State::Locating;
+     radar::draw(preview.stamp+=1100);settle(100);shot("state_%d",int(state));
+   }
    return 0;
  }
- config_language=argc>(gpsPreview || panelPreview?2:1)?1:0;battery_ui_init();configlvgl_ui_init();
- if(!gpsPreview && !panelPreview){brand_splash_show();shot("01_boot_logo");system_up_ui_lvgl();}
+ config_language=argc>(gpsPreview || panelPreview?2:1)?1:0;
+ i18n_init((i18n_language_t)config_language);
+ lv_obj_t *boot_bar=nullptr;
+ if(!gpsPreview && !panelPreview){
+   brand_splash_show();shot("01_boot_logo");
+   boot_bar=startup_screen();startup_progress(boot_bar,1,2);shot("01_boot_loading");
+ }
+ battery_ui_init();configlvgl_ui_init();
+ if(boot_bar)system_up_ui_lvgl(boot_bar);
 
  gps_data_t g{true,true,true,true,10000,true,20,68,36,22.5431,114.0579,68,72,36,39,118,36,118,12,16,"2026-12-22 10:25:30",32.6};
  if(panelPreview){
@@ -157,6 +182,7 @@ int main(int argc,char**argv){
    assert(ges_layout_type()==2 && !speed_theme_action(2,Choice::up));
    attitude("att2");
    speed_theme_action(2,Choice::open);
+   attitude("picker2");
    speed_theme_action(2,Choice::up);
    assert(ges_layout_type()==3 && config_save_get(CONFIG_SAVE_ATTITUDE_TYPE)==2);
    attitude("picker");
@@ -202,6 +228,10 @@ int main(int argc,char**argv){
      a.attitude_status=i%19==3?1:0;
      ges_lvgl_set_overlay_text(i%13<5?"39 FPS":"");
      auto frame=direct();
+     if(i==4 || i==30){
+       FILE *fp=fopen(i==4?"att_fps.raw":"att_live.raw","wb");
+       assert(fp);fwrite(frame,1,sizeof buf,fp);fclose(fp);
+     }
      auto tiles=gesture_tiles_for(frame);
      assert(tiles && (tiles->groups&HORIZON_WINDOW));
      for(int r=0;r<40;r++){
@@ -232,7 +262,20 @@ int main(int argc,char**argv){
    obdPage("obd");
    speed_theme_touch(11,80,400,0,0);settle(100);shot("vin");
    speed_theme_touch(11,240,294,0,0);
+   for(auto status:{obd::Vin::offline,obd::Vin::reading,obd::Vin::failed}){
+     vin_demo=status;
+     speed_theme_touch(11,80,400,0,0);settle(100);shot("vin_%d",int(status));
+     speed_theme_touch(11,240,294,0,0);
+   }
+   vin_demo=obd::Vin::ready;
    speed_theme_touch(11,240,400,0,-400);obdPage("details");
+   panels::toggle(true);panels::status(a,g,esp_timer_get_time()/1000);settle(350);shot("drawer");
+   speed=-1;a.attitude_status=2;
+   panels::status(a,{},esp_timer_get_time()/1000+1000);settle(100);shot("drawer_empty");
+   panels::toggle(false);settle(350);
+   a.g_valid=true;a.g_right=.36f;a.g_forward=.21f;
+   panels::draw_g(a,2000);settle(120);shot("g_meter");
+   a.g_valid=false;panels::draw_g(a,2300);settle(100);shot("g_empty");
    return 0;
  }
  if(gpsPreview){
@@ -264,7 +307,7 @@ int main(int argc,char**argv){
  gps_ui_draw_at(g,0,0);settle(100);shot("02_gps_1");
  config_speed_unit=KMH;config_altitude_unit=FEET;gps_ui_draw_at(g,0,0);settle(150);shot("02_gps_2");
  config_altitude_unit=METER;gps_ui_draw_at(g,0,0);settle(150);shot("02_gps_3");config_speed_unit=KNOT;
- if(argc==1){
+ {
  for(int p:{6,9,10,11,12}){
    ges_show_type=p;
    for(int r=0;r<(p==6?3:1);r++){
@@ -299,6 +342,14 @@ int main(int argc,char**argv){
  }
  for(int i=5;i<=7;i++){map_ui_set_control_active(i);settle(120);shot("05_button_%d",i);}
  map_ui_set_control_active(0);map_ui_pan_by_pixels(80,60);for(int i=0;i<20;i++){lv_tick_inc(100);map_ui_draw_at(g,0,0);}shot("05_pan");
+ map_ui_center_on_gps();
+ map_ui_draw_at({},0,0);settle(120);shot("05_nofix");
+ map_connected=true;
+ for(int z=17;z<=25;z++){
+   map_ui_set_zoom(z);
+   for(int i=0;i<20;i++){lv_tick_inc(100);map_ui_draw_at(g,0,0);}
+   settle(100);shot("05_online_%02d",z);
+ }
  menus();colors();
  battery_ui_plug_tick(true,500);settle(100);shot("10_plug");battery_ui_plug_tick(false,0);
  for(batmode=1;batmode<=2;batmode++){settle(400);shot("10_warn_%d",batmode);}

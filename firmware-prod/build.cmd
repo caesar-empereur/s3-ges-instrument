@@ -15,7 +15,8 @@ echo [2/2] 使用已有 flash.key 加密、校验并打包。
 python -B firmware-prod\scripts\package.py || goto failed
 echo.
 echo 【成功】编译和加密完成。请忽略上方 ESP-IDF 的明文烧录提示。
-echo 客户固件  "%~dp0customer\updater\instrument.bin"
+echo 工厂明文（禁止外发）  "%~dp0private\esp32s3-21-amoled-ges-plain.bin"
+echo 加密固件  "%~dp0customer\updater\esp32s3-21-amoled-ges-enc.bin"
 echo Customer tools: "%~dp0customer\updater"
 echo 新板首次烧录请双击 factory.cmd。不要外发 keys、private 或 build。
 set "RESULT=0"

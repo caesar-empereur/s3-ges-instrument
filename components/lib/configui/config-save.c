@@ -1,4 +1,5 @@
 #include "config-save.h"
+#include "../refresh/refresh-data.h"
 
 #include "esp_err.h"
 #include "esp_log.h"
@@ -222,6 +223,26 @@ static bool config_value_is_valid(config_save_item_t item, uint8_t value)
     }
 }
 
+int config_visible_page_count(void)
+{
+    int count=0;
+    for(int i=0;i<CONFIG_SAVE_ITEM_COUNT-CONFIG_SAVE_PAGE_FIRST;i++)
+        if(gfx_page_available(i) && visible_pages[i]) ++count;
+    return count;
+}
+
+// Older versions allowed every page. Keep the first eight in menu order.
+static void limit_saved_pages(void)
+{
+    int count=0;
+    for(int i=0;i<CONFIG_SAVE_ITEM_COUNT-CONFIG_SAVE_PAGE_FIRST;i++){
+        if(!gfx_page_available(i) || !visible_pages[i]) continue;
+        if(++count>CONFIG_MAX_VISIBLE_PAGES &&
+           !config_save_set((config_save_item_t)(CONFIG_SAVE_PAGE_FIRST+i),0))
+            visible_pages[i]=0; // Enforce the limit even if NVS is unavailable.
+    }
+}
+
 void config_save_init(void)
 {
     esp_err_t err = nvs_flash_init();
@@ -304,6 +325,7 @@ void config_save_init(void)
 
     nvs_close(handle);
 
+    limit_saved_pages();
     if(migrate_legacy_pressure) {
         config_save_set_pressure(config_pressure_hpa);
     }
@@ -377,6 +399,11 @@ bool config_save_set(config_save_item_t item, uint8_t value)
     uint8_t * current_value = config_value_ptr(item);
     if(*current_value == value) {
         return true;
+    }
+
+    if(item>=CONFIG_SAVE_PAGE_FIRST && gfx_page_available(item-CONFIG_SAVE_PAGE_FIRST)) {
+        int count=config_visible_page_count();
+        if(value ? count>=CONFIG_MAX_VISIBLE_PAGES : count<=1) return false;
     }
 
     nvs_handle_t handle;

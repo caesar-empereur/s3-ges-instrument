@@ -280,9 +280,9 @@ function Show-InstrumentLog($link) {
 $base=Split-Path -Parent $env:S3_SELF
 $file=$env:S3_FILE
 if(!$file) {
-    $file=Join-Path $base 'instrument.bin'
+    $file=Join-Path $base 'esp32s3-21-amoled-ges-enc.bin'
 }
-if(![IO.File]::Exists($file)) { throw 'Missing instrument.bin. Place it next to the script or drop it onto the script.' }
+if(![IO.File]::Exists($file)) { throw 'Missing esp32s3-21-amoled-ges-enc.bin. Place it next to the script or drop it onto the script.' }
 Write-Host 'Firmware:' $file
 if((Get-Item -LiteralPath $file).Length -ne 16777216) { throw 'Select a full 16 MiB firmware image.' }
 $image=[IO.File]::ReadAllBytes($file)

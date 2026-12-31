@@ -11,7 +11,7 @@ audio. It erases settings, pairings, calibration, fault logs and unsaved
 trips. Export any fault logs you need before updating. There is no automatic
 rollback. The wrong image may prevent the instrument from starting.
 
-1. Obtain instrument.bin for your exact model from the manufacturer.
+1. Obtain esp32s3-21-amoled-ges-enc.bin for your exact model from the manufacturer.
    Put the file next to update-firmware.bat
    and double-click the script, or drop the BIN file onto it.
 2. Check the file path and build ID. Close serial monitors and connect the
@@ -25,7 +25,7 @@ rollback. The wrong image may prevent the instrument from starting.
    selection. Wait for [Success]. Press Q to exit the monitor before
    disconnecting USB.
 
-For later updates, replace instrument.bin with the new file.
+For later updates, replace esp32s3-21-amoled-ges-enc.bin with the new file.
 
 ## Batch updates
 

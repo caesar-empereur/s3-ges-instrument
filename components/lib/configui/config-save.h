@@ -107,6 +107,8 @@ extern uint32_t config_pressure_hpa;
 attitude_angles_t config_save_get_attitude_zero(void);
 bool config_save_has_attitude_zero(void);
 bool config_save_set_attitude_zero(attitude_angles_t zero);
+#define CONFIG_MAX_VISIBLE_PAGES 8
+int config_visible_page_count(void);
 void config_save_init(void);
 void config_save_print_all(void);
 bool config_save_set(config_save_item_t item, uint8_t value);

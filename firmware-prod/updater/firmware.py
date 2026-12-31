@@ -6,7 +6,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 # Source checkout uses the customer folder. Extracted updater uses its own folder.
 RELEASE = HERE.parent / "customer/updater" if (HERE / ".local-build").is_file() else HERE
-FILES = ("instrument.bin",)
+MODEL = "esp32s3-21-amoled-ges"
+PLAIN_NAME = MODEL + "-plain.bin"
+ENC_NAME = MODEL + "-enc.bin"
+FILES = (ENC_NAME,)
 SIZE = 16 << 20
 META = 0x17000  # unallocated sector after NVS
 MAGIC = b"S3GES-XTS-V2"

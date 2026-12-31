@@ -105,14 +105,24 @@ function Invoke-FontGeneration {
     foreach ($size in $fontSizes) {
         $outputPath = Join-Path $fontDirectory "app-font-$size.c"
         Write-Host "Generating app_font_$size ..."
+        $glyphs = @('-r', '0x20-0x7f', '--symbols', $characters)
+        if ($size -eq 22) {
+            # OBD titles are LVGL text, independent of the external asset partition.
+            $obd = "时钟水温电压油耗行驶间里程车辆码空燃比加速测试刹涡轮有效故障超报警低转点击查看增"
+            $glyphs = @('-r', '0x20-0x7f', '--symbols', (Get-UniqueNonAsciiCharacters ($characters + $obd)))
+        }
+        if ($size -eq 18) {
+            # Only the creator credit uses this size.
+            $credit = $translationRows | Where-Object { $_.id -eq 'BRAND_CREATOR' }
+            $glyphs = @('--symbols', ($credit.zh_cn + $credit.en))
+        }
         & npx --yes lv_font_conv `
             --size $size `
             --bpp 4 `
             --format lvgl `
             --lv-include lvgl.h `
             --font $sourceFontPath `
-            -r 0x20-0x7f `
-            --symbols $characters `
+            @glyphs `
             --no-compress `
             --no-prefilter `
             --force-fast-kern-format `
@@ -130,5 +140,5 @@ function Invoke-FontGeneration {
 }
 
 # Edit this list to generate the required LVGL font pixel sizes.
-$FontSizes = @(22, 28)
+$FontSizes = @(18, 22, 28)
 Invoke-FontGeneration -Sizes $FontSizes

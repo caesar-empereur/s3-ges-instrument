@@ -16,7 +16,7 @@ typedef void *TaskHandle_t,*SemaphoreHandle_t,*QueueHandle_t;
 #define ESP_LOGD(...)
 #define IRAM_ATTR
 #define DRAM_ATTR
-#define esp_err_to_name(...) "OK"
+#define esp_err_to_name(code) ((code)==ESP_OK?"ESP_OK":"ESP_FAIL")
 #define heap_caps_malloc(n,...) malloc(n)
 #define heap_caps_calloc(n,s,...) calloc(n,s)
 #define heap_caps_free free

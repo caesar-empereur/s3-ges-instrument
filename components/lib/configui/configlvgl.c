@@ -213,6 +213,7 @@ static lv_obj_t *obd_link_screen;
 static void heading_screen_init(void);
 static lv_obj_t *source_screen, *source_list, *pages_screen, *checks[CONFIG_SAVE_ITEM_COUNT-CONFIG_SAVE_PAGE_FIRST];
 static int check_count;
+static lv_obj_t *pages_title;
 static void source_screen_init(void);
 static void pages_screen_init(void);
 static void track_screen_init(void);
@@ -2436,25 +2437,34 @@ static void source_screen_init(void)
     enable_screen_right_return(page);
 }
 
+static void update_page_choices(void)
+{
+    int count=config_visible_page_count();
+    lv_label_set_text_fmt(pages_title,"%s  %d/%d",i18n_get(I18N_MENU_PAGES),count,CONFIG_MAX_VISIBLE_PAGES);
+    for(int i=0;i<check_count;i++){
+        bool full=count>=CONFIG_MAX_VISIBLE_PAGES && !lv_obj_has_state(checks[i],LV_STATE_CHECKED);
+        lv_obj_set_state(checks[i],LV_STATE_DISABLED,full);
+    }
+}
+
 static void page_changed(lv_event_t *event)
 {
     lv_obj_t *box=lv_event_get_target(event);
     config_save_item_t key=(config_save_item_t)(intptr_t)lv_event_get_user_data(event);
     bool enable=lv_obj_has_state(box,LV_STATE_CHECKED);
-    bool any=false;
-    for(int i=0;i<check_count;i++) any |= lv_obj_has_state(checks[i],LV_STATE_CHECKED);
-    if(!any || !config_save_set(key,enable))
+    if(!config_save_set(key,enable))
         lv_obj_set_state(box,LV_STATE_CHECKED,config_save_get(key));
     else {
         if(!enable) gfx_release_disabled_canvases();
         audio_beep_play();
     }
+    update_page_choices();
 }
 
 static void pages_screen_init(void)
 {
     lv_obj_t *page=create_page_shell(&pages_screen);
-    create_calibration_text(page,i18n_get(I18N_MENU_PAGES),60,38,360,44,0xFFFFFF);
+    pages_title=create_calibration_text(page,"",60,38,360,44,0xFFFFFF);
     check_count=0;
     for(int i=0;i<CONFIG_SAVE_ITEM_COUNT-CONFIG_SAVE_PAGE_FIRST;i++){
         if(!gfx_page_available(i)) continue;
@@ -2471,6 +2481,7 @@ static void pages_screen_init(void)
         lv_obj_add_event_cb(box,page_changed,LV_EVENT_VALUE_CHANGED,(void*)(intptr_t)key);
         checks[check_count++]=box;
     }
+    update_page_choices();
     add_left_return_hotspot(page);
     enable_screen_right_return(page);
 }

@@ -1,5 +1,7 @@
 # ESP32-S3 生产与发版
 
+量产构建成功后自动归档到 [releases](releases/)。查看 [版本登记与客户发包说明](RELEASES.md)。双击 register.cmd 可离线补登当前版本和历史镜像，不连接设备。
+
 ## 查看运行日志
 
 售后单独发 **customer/updater/export-fault-log.bat** 即可。客户收到后双击「export-fault-log.bat」，将生成的 TXT 发回。该工具需要支持 S3DIAG? 的固件，不能读取旧固件的历史故障。请在整片更新前导出。每次发版应在内部按构建号留存匹配的 ELF，用于解析 pc 和 bt 地址，勿将 ELF 发给客户。
@@ -14,11 +16,11 @@
 2. 每块新板首次使用时，接好原生 USB 数据线，关闭串口监视器，双击 **factory.cmd**。输入端口（如 `COM47`）或列表编号（如 `1`、`2`）选择设备。核对目标后，再输入该设备的端口或编号确认整片写入。端口不区分大小写。校验通过后按提示输入 **BURN**，永久写入密钥和安全位。保持供电直到看到启动检查结果。
 3. 已经加密的板子使用 USB 更新工具，后续不用再烧密钥。每次整片更新均会清空设置、配对和标定。
 
-4. 烧录后若提示串口拒绝访问或验证未完成，请关闭串口监视器，双击 **verify.cmd** 选择原板。它会重启并读取安全状态，核对启动版本和资源，不写入 Flash 或 eFuse。核对依据是当前 customer/updater/instrument.bin，请勿先替换固件或重复首次烧录。
+4. 烧录后若提示串口拒绝访问或验证未完成，请关闭串口监视器，双击 **verify.cmd** 选择原板。它会重启并读取安全状态，核对启动版本和资源，不写入 Flash 或 eFuse。核对依据是当前 customer/updater/esp32s3-21-amoled-ges-enc.bin，请勿先替换固件或重复首次烧录。
 
 在设备选择界面按 R 再回车可重新检测。选择设备或确认写入时直接回车可取消。开始整片写入后不要中途退出。两个窗口都会停留显示结果。
 
-**只向客户发送 [customer/updater](customer/updater/) 中的发布文件。** 首次提供整个 updater 文件夹，以后可单独替换 instrument.bin。不要发送日志、生产脚本、密钥或工程。
+**只向客户发送 [customer/updater](customer/updater/) 中的发布文件。** 2.1 英寸 AMOLED 版本改名后，首次请提供完整新版 updater 文件夹，以后可单独替换 esp32s3-21-amoled-ges-enc.bin。不要发送日志、生产脚本、密钥或工程。
 
 ## 批量操作
 
@@ -31,7 +33,7 @@
 | 目录 | 用途 |
 |---|---|
 | customer/updater | 加密固件、四个客户脚本及英文说明 |
-| private | 工厂留存的明文镜像 instrument-plain.bin，禁止直接烧录或外发 |
+| private | 工厂留存的明文镜像 esp32s3-21-amoled-ges-plain.bin，禁止直接烧录或外发 |
 | keys | 只使用 flash.key。retired 归档已停用的签名文件 |
 | config | 量产配置 sdkconfig.release、本机构建配置和密钥指纹 |
 | scripts | 加密打包、首次烧录及虚拟芯片测试源码 |

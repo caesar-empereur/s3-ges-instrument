@@ -221,6 +221,7 @@ typedef enum {
     I18N_RADAR_FAILURE,
     I18N_RADAR_LIMIT,
     I18N_RADAR_APPROX,
+    I18N_BRAND_CREATOR,
     I18N_TEXT_COUNT
 } i18n_text_id_t;
 

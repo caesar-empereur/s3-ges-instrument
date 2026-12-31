@@ -1,4 +1,4 @@
-// Run with Node and @napi-rs/canvas installed. The SPIFFS packer consumes dash.bin.
+// Run with Node and @napi-rs/canvas installed. The resource packer consumes dash.bin.
 const {createCanvas,Path2D,GlobalFonts}=require('@napi-rs/canvas'),fs=require('fs')
 GlobalFonts.registerFromPath('C:/Windows/Fonts/msyhbd.ttc','CN')
 GlobalFonts.registerFromPath('C:/Windows/Fonts/arialbd.ttf','Bold')
@@ -78,47 +78,6 @@ for(let side of [-1,1]){
 }
 line(0,horizon,480,horizon,'#ffbb56',2)
 save()
-const labels=['时钟','水温','电压','油耗','行驶时间','行驶里程 A','车辆 VIN 码','空燃比例','行驶里程 B','加速测试','刹车测试','涡轮压力','全车数据流','故障清除','超速报警','低压报警','水温报警','转速报警']
-const units=['北京时间','°C','V','L/h','时 : 分 : 秒','km','','目标 AFR','km','0-100 km/h · s','100-0 km/h · s','kPa','PID · 有效项','故障码 · 只读','km/h','V','°C','RPM']
-const colors=['6955bd','d34537','208962','b87917','00877d','39784e','bc5e1c','884aa6','39784e','db6720','cd3346','008779','8055bf','907043','cf3a2f','c67d16','d63d38','d42e50']
-const shapes=[
- 'M0 -11V0H9',
- 'M-3 5V-15M-3 -11H6M-3 -5H4M-15 8Q-11 4 -7 8T1 8T9 8T17 8M-13 14Q-9 10 -5 14T3 14T11 14',
- 'M-16 -8H16V10H-16ZM-10 -8V-12H-6V-8M6 -8V-12H10V-8M-11 1H-5M5 1H11M8 -2V4',
- 'M-12 13V-13H4V13M-15 13H7M-11 -3H4M4 0Q9 0 9 5V9Q14 13 14 7V-6L10 -10',
- 'M-13 2A13 13 0 0 1 13 2M0 -7V1H-6M-15 9H15L10 4M15 9L10 14',
- 'M-14 9H14L9 4M14 9L9 14',
- 'M-15 -10H15V10H-15ZM-10 -5V5M-5 -5V5M-1 -5V5M6 -5V5M10 -5V5',
- 'M-14 -9H-3V9H-14ZM-16 11H0M-14 -2H-3M3 -6Q6 -10 10 -6T17 -6M3 1Q6 -3 10 1T17 1M3 8Q6 4 10 8T17 8',
- 5,'M-14 9A16 16 0 0 1 12 -10M-2 4L9 -7M-12 0H-9M-7 -8L-5 -5M1 -12V-9',
- 'M-2 -5A5 5 0 1 0 -2 5A5 5 0 1 0 -2 -5M-1 -14A14 14 0 1 0 12 4M2 -14Q13 -12 14 0H7Q5 -5 2 -6Z',
- 'M-2 -11H15V-4H9A12 12 0 1 1 -2 -11M-2 -6A7 7 0 1 0 -2 8A7 7 0 0 0 -2 -6M-2 -4V6M-7 1H3',
- '', 'M-13 -13L-9 -9L-6 -12L-9 -16Q-1 -16 -3 -7L14 10L10 14L-7 -3Q-16 -2 -13 -13M-14 12L-5 3M4 -5L12 -13L15 -10L7 -2',
- 'M-16 0A16 16 0 0 1 16 0M0 0L7 -10',2,1,14]
-for(let i=0;i<18;i++){
- if(i%9===0)rect(0,0,480,480,'#030608')
- let x=80+i%3*160,y=80+Math.floor(i%9/3)*160
- rect(x-76,y-76,152,152,'#10161e',20)
- g.save();g.translate(x,y-47)
- g.fillStyle='#'+colors[i];g.beginPath();g.arc(0,0,23,0,7);g.fill()
- g.lineCap='round';g.lineJoin='round';g.lineWidth=2.5;g.strokeStyle=white
- let shape=shapes[i]
- g.stroke(new Path2D(typeof shape=='number'?shapes[shape]:shape))
- if(!i)arc(0,0,16,0,360,white,2.5)
- if(i==5||i==8)text('A B',0,-6,16)
- if(i==12)text('PID',0,0,18)
- if(i==14||i==17)text(i==14?'KM/H':'RPM',0,9,11)
- g.restore()
- text(labels[i],x,y-9,19,'#d3dee8','CN')
- if(i===6){
-  rect(x-58,y+12,116,46,'#263849',14)
-  text('点击查看',x-7,y+34,19,cyan,'CN')
-  g.strokeStyle=cyan;g.lineWidth=2
-  g.stroke(new Path2D('M'+(x+38)+' '+(y+28)+'l6 6 -6 6'))
- }
- text(units[i],x,y+54,15,muted,'CN')
- if(i%9===8)save()
-}
 // Alpha masks used by the same renderer on the board and in host previews.
 for(const [chars,w,h,size] of [['0123456789-',96,160,154],['0123456789-.:',30,48,43]]){
  for(const ch of chars){

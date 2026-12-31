@@ -16,7 +16,7 @@ for name, data in [("DASH", dash), ("VOICE", voices)]:
     assert f"#define {name}_CRC 0x{zlib.crc32(data):08x}u" in meta
 assert voices == (src / "audio/voices.bin").read_bytes()
 offsets = list(map(int, re.search(r"BG_OFFSETS [{](.*)[}]", meta)[1].split(",")))
-assert len(offsets) == 8 and offsets[0] == 0
+assert len(offsets) == 6 and offsets[0] == 0
 raw = (src / "speed/dash.bin").read_bytes()
 frame = 480 * 480 * 2
 for i, (start, end) in enumerate(zip(offsets, offsets[1:])):
@@ -25,7 +25,7 @@ for i, (start, end) in enumerate(zip(offsets, offsets[1:])):
         assert 0 < count <= (frame - len(pixels)) // 2
         pixels.extend(color * count)
     assert pixels == raw[i * frame:(i + 1) * frame]
-assert dash[offsets[-1]:] == raw[7 * frame:]
+assert dash[offsets[-1]:] == raw[5 * frame:]
 assert (pack / "assets.bin").read_bytes() == dash + voices
 assert len(dash) + len(voices) <= 0x460000
-print("7 backgrounds, atlas, captions and voices match:", len(dash), len(voices))
+print("5 backgrounds, atlas, captions and voices match:", len(dash), len(voices))

@@ -10,6 +10,7 @@ __pycache__/
 /firmware-prod/keys/
 /firmware-prod/private/
 /firmware-prod/customer/
+/firmware-prod/releases/
 /firmware-prod/updater/logs/
-/firmware-prod/updater/instrument.bin
+/firmware-prod/updater/*.bin
 /firmware-prod/config/sdkconfig.release.local*

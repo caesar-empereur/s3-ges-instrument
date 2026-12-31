@@ -10,12 +10,12 @@ import esptool
 from keys import ROOT, UPDATER, FLASH, FINGERPRINT
 
 sys.path.insert(0, str(UPDATER))
-from firmware import SIZE, META, MAGIC, CHECK, Release, require, digest
+from firmware import PLAIN_NAME, ENC_NAME, SIZE, META, MAGIC, CHECK, Release, require, digest
 
 BUILD = ROOT.parent / "build" / "prod"
 OUT = ROOT / "customer/updater"
-PLAIN = ROOT / "private/instrument-plain.bin"
-IMAGE = OUT / "instrument.bin"
+PLAIN = ROOT / "private" / PLAIN_NAME
+IMAGE = OUT / ENC_NAME
 FILES = {0: "bootloader/bootloader.bin", 0x10000: "partition_table/partition-table.bin",
          0x20000: "s3-ges-instrument.bin", 0xba0000: "esp-idf/lib/instrument/assets.bin"}
 
@@ -93,6 +93,8 @@ def publish():
         temp.write_bytes(data)
         temp.replace(path)
     bundle(IMAGE)
+    from release_archive import register
+    register(IMAGE)
     print(PLAIN, IMAGE, release.manifest, sep="\n")
 
 

@@ -10,12 +10,18 @@ cmake -S tools/capture -B build/capture -G Ninja
 cmake --build build/capture -j 12
 if ($LASTEXITCODE) { throw "Capture build failed" }
 foreach ($lang in 'zh','en') {
-  New-Item -ItemType Directory -Force "build/capture/$lang" | Out-Null
-  Push-Location "build/capture/$lang"
-  try {
-    if ($lang -eq 'zh') { ../cap.exe > run.log } else { ../cap.exe en > run.log }
-    if ($LASTEXITCODE) { throw "Capture failed" }
-  } finally { Pop-Location }
+  foreach ($mode in 'main','panels','gps','radar') {
+    $dir="build/ui-archive/$lang/$mode"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $options=@()
+    if ($mode -ne 'main') { $options+=$mode }
+    if ($lang -eq 'en') { $options+='en' }
+    Push-Location $dir
+    try {
+      ../../../capture/cap.exe @options > run.log
+      if ($LASTEXITCODE) { throw "Capture failed: $lang $mode" }
+    } finally { Pop-Location }
+  }
 }
 $env:PYTHONPATH="build/cap_py"
 python tools/capture/export.py

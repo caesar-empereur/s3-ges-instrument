@@ -2,7 +2,7 @@
 #include "../components/lib/speed/theme.h"
 #include "../components/lib/speed/needle.h"
 #include <cassert>
-static uint8_t assets[3750204+12*dashboard::gearBytes];
+static uint8_t assets[2828604+12*dashboard::gearBytes];
 static uint16_t frame[480*480];
 static uint16_t incremental[480*480];
 static bool damaged[480*480];
@@ -35,13 +35,13 @@ int main(){
     assert(fgetc(src)==EOF);
     fclose(src);
     assert(dashboard::captions(assets)+7*dashboard::captionBytes+12*dashboard::gearBytes==assets+sizeof assets);
-    const auto *digits=assets+dashboard::bytes*7;
+    const auto *digits=assets+dashboard::bytes*dashboard::background_count;
     for(int glyph=0;glyph<11;glyph++) for(int y=0;y<160;y++) for(int x=0;x<96;x++){
         if(digits[(glyph*160+y)*96+x]>>3)
             assert(x>=8 && x<88 && y>=10 && y<124);
     }
     // Check every packed slice, including the pixels skipped by the fast path.
-    const auto *offsets=assets+dashboard::bytes*7+dashboard::masks;
+    const auto *offsets=assets+dashboard::bytes*dashboard::background_count+dashboard::masks;
     const auto *points=offsets+1081*4;
     uint32_t start=0;
     for(int slice=0;slice<1080;slice++){
@@ -232,15 +232,11 @@ int main(){
             }
         }
     }
-    for(int i=0;i<7;i++){
+    for(int i=0;i<5;i++){
         dashboard::render(frame,assets,dashboard::compose(i,-1,{},200,0));
         auto full=dashboard::compose(i,960,s,200,0);
         dashboard::render(frame,assets,full);
-        if(i==6){
-            memcpy(incremental,assets+i*dashboard::bytes,dashboard::bytes);
-            dashboard::render_layers(incremental,incremental,assets+7*dashboard::bytes,full);
-            assert(!memcmp(frame,incremental,sizeof frame));
-        }
+        assert(full.index==i);
     }
     for(int page=0;page<=4;page++){
         auto prior=dashboard::compose(page,-1,{},200,0);

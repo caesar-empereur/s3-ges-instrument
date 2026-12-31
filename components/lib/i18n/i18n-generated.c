@@ -221,6 +221,7 @@ const char * const i18n_translations[][I18N_TEXT_COUNT] = {
         [I18N_RADAR_FAILURE] = "数据不可用",
         [I18N_RADAR_LIMIT] = "请求已达限额",
         [I18N_RADAR_APPROX] = "IP 估算",
+        [I18N_BRAND_CREATOR] = "手工阳",
     },
     {
         [I18N_SYSTEM_INITIALIZING] = "Initializing, keep device level",
@@ -441,6 +442,7 @@ const char * const i18n_translations[][I18N_TEXT_COUNT] = {
         [I18N_RADAR_FAILURE] = "No data",
         [I18N_RADAR_LIMIT] = "Rate limited",
         [I18N_RADAR_APPROX] = "IP approx.",
+        [I18N_BRAND_CREATOR] = "手工阳",
     },
 };
 

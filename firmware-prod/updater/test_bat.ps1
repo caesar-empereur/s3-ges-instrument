@@ -102,5 +102,5 @@ public class MockRom : S3Rom {
     }
 }
 '@)
-$bin = Join-Path $PSScriptRoot '../customer/updater/instrument.bin'
+$bin = Join-Path $PSScriptRoot '../customer/updater/esp32s3-21-amoled-ges-enc.bin'
 [MockRom]::new().Test([IO.File]::ReadAllBytes($bin))

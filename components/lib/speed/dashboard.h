@@ -78,6 +78,7 @@ inline uint16_t color(unsigned c){
 }
 using Damage=void(*)(int,int,int,int);
 constexpr unsigned zones[]={CYAN,0xffe600,RED};
+constexpr unsigned background_count=5;
 constexpr size_t bytes=480*480*2;
 constexpr size_t masks=11*96*160+13*30*48;
 constexpr int gearWidth=152, gearHeight=96;
@@ -91,7 +92,7 @@ inline const uint8_t *atlas_captions(const uint8_t *assets){
     return table+1081*4+((length+3)&~3u);
 }
 inline const uint8_t *captions(const uint8_t *assets){
-    return atlas_captions(assets+bytes*7);
+    return atlas_captions(assets+bytes*background_count);
 }
 // Transform the existing background instead of storing extra full-screen images.
 // The same transform restores the pixels behind changed digits and road markings.
@@ -322,16 +323,12 @@ inline void render_layers(uint16_t *out,const uint16_t *base,const uint8_t *asse
                 }
             }
         }
-    }else{
-        for(int i=0;i<9;i++)
-            number(80+160*(i%3),102+160*(i/3),40,140,i,
-                   f.alarm&(1u<<i)?RED:WHITE);
     }
 }
 // Host previews and regression tests use the original packed file.
 inline void render(uint16_t *out,const uint8_t *assets,const Frame &f,
                    const Frame *prev=nullptr, Damage dirty=nullptr){
     render_layers(out,reinterpret_cast<const uint16_t*>(assets+bytes*f.index),
-                  assets+bytes*7,f,prev,dirty);
+                  assets+bytes*background_count,f,prev,dirty);
 }
 }

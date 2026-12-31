@@ -6,6 +6,7 @@
 #include "esp_partition.h"
 
 static const unsigned offsets[] = BG_OFFSETS;
+enum { BACKGROUNDS = sizeof offsets / sizeof offsets[0] - 1 };
 static const uint8_t *dash, *voices;
 
 void resources_init(resource_progress_t progress, void *ctx)
@@ -31,22 +32,24 @@ void resources_init(resource_progress_t progress, void *ctx)
         pos += n;
         if (progress) progress(ctx, pos, total);
     }
-    if (esp_rom_crc32_le(0, data, DASH_SIZE) != DASH_CRC ||
-        esp_rom_crc32_le(0, data + DASH_SIZE, VOICE_SIZE) != VOICE_CRC) {
-        ESP_LOGE("assets", "Resource CRC failed");
-        heap_caps_free(data);
-        return;
-    }
-    dash = data;
-    voices = data + DASH_SIZE;
+    // Independent checks keep a bad audio block from disabling the dials.
+    const uint32_t dc = esp_rom_crc32_le(0, data, DASH_SIZE);
+    const uint32_t vc = esp_rom_crc32_le(0, data + DASH_SIZE, VOICE_SIZE);
+    if (dc != DASH_CRC)
+        ESP_LOGE("assets", "Dashboard CRC failed: %08x expected %08x", (unsigned)dc, DASH_CRC);
+    if (vc != VOICE_CRC)
+        ESP_LOGE("assets", "Voice CRC failed: %08x expected %08x", (unsigned)vc, VOICE_CRC);
+    dash = dc == DASH_CRC ? data : NULL;
+    voices = vc == VOICE_CRC ? data + DASH_SIZE : NULL;
+    if (!dash && !voices) heap_caps_free(data);
 }
-const uint8_t *resource_atlas(void) { return dash ? dash + offsets[7] : NULL; }
+const uint8_t *resource_atlas(void) { return dash ? dash + offsets[BACKGROUNDS] : NULL; }
 const uint8_t *resource_voices(void) { return voices; }
 unsigned resource_voice_size(void) { return voices ? VOICE_SIZE : 0; }
 
 bool resource_background(unsigned index, uint16_t *pixels)
 {
-    if (!dash || !pixels || index >= 7) return false;
+    if (!dash || !pixels || index >= BACKGROUNDS) return false;
     const uint16_t *run = (const uint16_t *)(dash + offsets[index]);
     const uint16_t *end = (const uint16_t *)(dash + offsets[index + 1]);
     unsigned remaining = 480 * 480;
