@@ -13,6 +13,27 @@ Key take();
 
 // Report 1 emulates a finger. Consume a complete stroke exactly once.
 struct Decoder {
+    // MUZHTEN 04DA sends two five-byte contacts instead of packed 12-bit axes.
+    // Match its three known gestures on release, ignoring hover and repeats.
+    Key pending=Key::none;
+    uint32_t started=0;
+    constexpr Key wide(const uint8_t *p,uint32_t now) {
+        const int px=p[1]|(p[2]<<8), py=p[3]|(p[4]<<8);
+        if(now-started>=600) pending=Key::none;
+        if(p[0]==0) {
+            auto k=pending;
+            pending=Key::none;
+            if(k==Key::up && px==1024 && py==0x1090) return k;
+            if(k==Key::down && px==1024 && py==0x0020) return k;
+            if(k==Key::center && px==0x4f0 && py==0x780) return k;
+        } else if(pending==Key::none) {
+            started=now;
+            if(p[0]==3 && px==1024 && py==0x390) pending=Key::up;
+            if(p[0]==3 && px==1024 && py==0x890) pending=Key::down;
+            if(p[0]==0x83 && px==0x4f0 && py==0x780) pending=Key::center;
+        } else if(p[0]!=3 || px!=1024) pending=Key::none;
+        return Key::none;
+    }
     bool touching=false;
     int x=0,y=0,lastY=0;
     uint32_t start=0;

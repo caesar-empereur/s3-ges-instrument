@@ -8,6 +8,9 @@
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
+#include "host/ble_store.h"
+#include "host/ble_sm.h"
+extern "C" void ble_store_config_init(void);
 #include "elm.h"
 #include "obd-ble.h"
 #include "yk20.h"
@@ -27,7 +30,7 @@ struct Peer {
     char name[40];
     uint8_t address[7]; // 6 bytes plus BLE address type
 };
-Peer selected{},verified{};
+Peer selected{},pendingSave{};
 yk20::Filter remote;
 std::atomic<uint32_t> pagePress{0};
 std::atomic<uint32_t> obdSeen{0};
@@ -49,7 +52,8 @@ bool persist(const Peer &p){
     nvs_handle_t h;
     esp_err_t rc=nvs_open("obd_ble",NVS_READWRITE,&h);
     if(rc==ESP_OK){
-        rc=nvs_set_blob(h,"peer_v1",&p,sizeof p);
+        rc=p.name[0]?nvs_set_blob(h,"peer_v1",&p,sizeof p):nvs_erase_key(h,"peer_v1");
+        if(!p.name[0] && rc==ESP_ERR_NVS_NOT_FOUND) rc=ESP_OK;
         if(rc==ESP_OK) rc=nvs_commit(h);
         nvs_close(h);
     }
@@ -105,45 +109,84 @@ void remoteReport(const ble_gap_disc_desc &d){
 }
 // Dedicated central connection. The OBD handler must never see HID events.
 namespace handset {
-// One scan result, protected by state.edit(). Never persist a remote address.
-ble_addr_t candidate{};
-uint32_t seen=0;
+// All UI fields, observed addresses and timestamps share the radio mutex.
+// Only the radio worker starts connections or writes the selected address to NVS.
 std::atomic<uint16_t> link{BLE_HS_CONN_HANDLE_NONE};
 std::atomic<muzhten::Key> key{muzhten::Key::none};
-// Validate the report reference before subscribing on the MUZHTEN layout.
-constexpr uint16_t report=27,cccd=28,reference=29;
+std::atomic<bool> connecting{false}, savePending{false};
+std::atomic<bool> ready{false};
+uint32_t seen=0,deadline=0,nextJoin=0;
 muzhten::Decoder decoder;
-bool ready=false;
+bool profile(uint8_t *addr,bool load){
+    nvs_handle_t h;
+    if(nvs_open("remote_ble",load?NVS_READONLY:NVS_READWRITE,&h)!=ESP_OK) return false;
+    size_t size=7;
+    esp_err_t rc=load?nvs_get_blob(h,"addr",addr,&size):
+        addr?nvs_set_blob(h,"addr",addr,7):nvs_erase_key(h,"addr");
+    if(!load && rc==ESP_ERR_NVS_NOT_FOUND) rc=ESP_OK;
+    if(!load && rc==ESP_OK) rc=nvs_commit(h);
+    nvs_close(h);
+    return rc==ESP_OK && size==7;
+}
+void restore(){
+    uint8_t addr[7]{};
+    if(profile(addr,true) && addr[6]<=3)
+        state.edit([&](auto &s){
+            auto &r=s.remote;
+            r.selected=r.paired=true;
+            memcpy(r.peer,addr,7);
+            r.status=I18N_REMOTE_LOST;
+        });
+}
 void observe(const ble_gap_disc_desc &d){
-    if(link!=BLE_HS_CONN_HANDLE_NONE ||
-       (d.event_type!=BLE_HCI_ADV_RPT_EVTYPE_ADV_IND &&
-        d.event_type!=BLE_HCI_ADV_RPT_EVTYPE_SCAN_RSP)) return;
+    if(d.event_type!=BLE_HCI_ADV_RPT_EVTYPE_ADV_IND &&
+       d.event_type!=BLE_HCI_ADV_RPT_EVTYPE_SCAN_RSP) return;
     ble_hs_adv_fields f{};
     if(ble_hs_adv_parse_fields(&f,d.data,d.length_data) ||
        !muzhten::matches(f.name,f.name_len,f.name_is_complete)) return;
-    state.edit([&](auto &){
-        candidate=d.addr;
-        seen=esp_timer_get_time()/1000;
+    uint8_t addr[7];
+    memcpy(addr,d.addr.val,6); addr[6]=d.addr.type;
+    state.edit([&](auto &s){
+        auto &r=s.remote;
+        if(r.selected && !memcmp(addr,r.peer,7)) seen=esp_timer_get_time()/1000;
+        if(!s.scanning || (r.selected && !memcmp(addr,r.peer,7))) return;
+        int i=0;
+        while(i<r.count && memcmp(addr,r.found[i],7)) ++i;
+        if(i==REMOTE_MAX) return;
+        if(i==r.count) memcpy(r.found[r.count++],addr,7);
+        r.rssi[i]=d.rssi;
     });
-}
-bool takePeer(ble_addr_t &peer){
-    bool found=false;
-    state.edit([&](auto &){
-        found=obd_ble::recent(esp_timer_get_time()/1000,seen);
-        if(found) peer=candidate;
-        seen=0;
-    });
-    return found;
 }
 void closeLink(uint16_t c){
     if(c!=BLE_HS_CONN_HANDLE_NONE && c==link)
         ble_gap_terminate(c,BLE_ERR_REM_USER_CONN_TERM);
 }
+void status(i18n_text_id_t id,int rc=0){
+    state.edit([&](auto &s){
+        auto &r=s.remote;
+        if(!r.selected || !enabled) return;
+        r.error=rc;r.status=id;r.ready=id==I18N_RAD_ONLINE;
+        if(r.ready) r.paired=true;
+        r.busy=id==I18N_RAD_WAIT || id==I18N_REMOTE_PAIR || id==I18N_REMOTE_HID;
+    });
+}
+void fail(uint16_t c,i18n_text_id_t id,int rc){
+    ESP_LOGW("MUZ","stage=%d rc=%d",int(id),rc);
+    status(id,rc);
+    closeLink(c);
+}
+// HID input reports may move between remote firmware revisions. Discover
+// Report, CCCD and Report Reference rather than assuming handles 27/28/29.
+struct Input {uint16_t value,end,cccd,ref; uint8_t id=0; bool active=false;};
+Input inputs[10];
+unsigned count,index;
+void nextReport(uint16_t c);
 int subscribed(uint16_t c,const ble_gatt_error *err,ble_gatt_attr*,void*){
-    if(c!=link) return 0;
-    ready=!err->status;
-    ESP_LOGI("MUZ","report subscription rc=%d",err->status);
-    if(!ready) closeLink(c);
+    if(c!=link || index>=count) return 0;
+    auto &in=inputs[index];
+    in.active=!err->status;
+    ESP_LOGI("MUZ","subscription id=%u handle=%u rc=%d",in.id,in.value,err->status);
+    ++index;nextReport(c);
     return 0;
 }
 int identified(uint16_t c,const ble_gatt_error *err,ble_gatt_attr *a,void*){
@@ -151,48 +194,203 @@ int identified(uint16_t c,const ble_gatt_error *err,ble_gatt_attr *a,void*){
     uint8_t id[2],on[]={1,0};
     uint16_t n=0;
     if(err->status || !a || ble_hs_mbuf_to_flat(a->om,id,sizeof id,&n) ||
-       n!=2 || id[0]!=1 || id[1]!=1 ||
-       ble_gattc_write_flat(c,cccd,on,2,subscribed,nullptr)){
-        ESP_LOGW("MUZ","report setup failed rc=%d",err->status);
-        closeLink(c);
+       n!=2 || id[1]!=1){
+        ++index;nextReport(c);return 0;
     }
+    inputs[index].id=id[0];
+    int rc=ble_gattc_write_flat(c,inputs[index].cccd,on,2,subscribed,nullptr);
+    if(rc) fail(c,I18N_REMOTE_HID_FAIL,rc);
+    return 0;
+}
+int descriptor(uint16_t c,const ble_gatt_error *err,uint16_t,const ble_gatt_dsc *d,void*){
+    if(c!=link || index>=count) return 0;
+    auto &in=inputs[index];
+    if(!err->status){
+        auto uuid=ble_uuid_u16(&d->uuid.u);
+        if(uuid==0x2902) in.cccd=d->handle;
+        if(uuid==0x2908) in.ref=d->handle;
+    }else if(err->status==BLE_HS_EDONE && in.cccd && in.ref){
+        int rc=ble_gattc_read(c,in.ref,identified,nullptr);
+        if(rc) fail(c,I18N_REMOTE_HID_FAIL,rc);
+    }else {++index;nextReport(c);}
+    return 0;
+}
+void nextReport(uint16_t c){
+    if(index>=count){
+        for(unsigned i=0;i<count;i++) if(inputs[i].active && inputs[i].id==1){
+            ready=true;status(I18N_RAD_ONLINE);savePending=true;
+            ESP_LOGI("MUZ","remote ready, inputs=%u",count);
+            return;
+        }
+        fail(c,I18N_REMOTE_HID_FAIL,BLE_HS_ENOENT);return;
+    }
+    auto &in=inputs[index];
+    int rc=ble_gattc_disc_all_dscs(c,in.value,in.end,descriptor,nullptr);
+    if(rc) fail(c,I18N_REMOTE_HID_FAIL,rc);
+}
+int characteristic(uint16_t c,const ble_gatt_error *err,const ble_gatt_chr *ch,void*){
+    if(c!=link) return 0;
+    if(!err->status){
+        if(count && !inputs[count-1].end) inputs[count-1].end=ch->def_handle-1;
+        if(ble_uuid_u16(&ch->uuid.u)==0x2a4d && (ch->properties & BLE_GATT_CHR_PROP_NOTIFY)
+           && count<sizeof inputs/sizeof inputs[0]) inputs[count++]={ch->val_handle,0,0,0};
+    }else if(err->status==BLE_HS_EDONE){
+        if(count && !inputs[count-1].end) inputs[count-1].end=0xffff;
+        nextReport(c);
+    }else fail(c,I18N_REMOTE_HID_FAIL,err->status);
     return 0;
 }
 int events(ble_gap_event *e,void*){
     switch(e->type){
-    case BLE_GAP_EVENT_CONNECT:
-        if(e->connect.status) break;
+    case BLE_GAP_EVENT_CONNECT:{
+        if(e->connect.status){
+            ESP_LOGW("MUZ","connection failed rc=%d",e->connect.status);
+            status(I18N_REMOTE_JOIN_FAIL,e->connect.status);
+            connecting=false; break;
+        }
         link=e->connect.conn_handle;
-        if(!enabled || ble_gap_security_initiate(link)) closeLink(link);
-        break;
-    case BLE_GAP_EVENT_ENC_CHANGE:
-        if(e->enc_change.conn_handle==link && !ready &&
-           (e->enc_change.status || ble_gattc_read(link,reference,identified,nullptr)))
-            closeLink(link);
-        break;
+        if(!connecting.exchange(false) || !enabled){closeLink(link);break;}
+        status(I18N_REMOTE_PAIR);
+        int rc=ble_gap_security_initiate(link);
+        ESP_LOGI("MUZ","pair start rc=%d",rc);
+        if(rc && rc!=BLE_HS_EALREADY) fail(link,I18N_REMOTE_PAIR_FAIL,rc);
+        break;}
+    case BLE_GAP_EVENT_ENC_CHANGE:{
+        if(e->enc_change.conn_handle!=link || ready) break;
+        int rc=e->enc_change.status;
+        ESP_LOGI("MUZ","pair complete rc=%d",rc);
+        if(rc){fail(link,I18N_REMOTE_PAIR_FAIL,rc);break;}
+        status(I18N_REMOTE_HID);
+        count=index=0;
+        rc=ble_gattc_disc_all_chrs(link,1,65535,characteristic,nullptr);
+        if(rc) fail(link,I18N_REMOTE_HID_FAIL,rc);
+        break;}
     case BLE_GAP_EVENT_NOTIFY_RX:{
         auto &rx=e->notify_rx;
-        if(!enabled || !ready || rx.conn_handle!=link || rx.attr_handle!=report) break;
-        uint8_t p[4];
+        if(!enabled || !ready || rx.conn_handle!=link) break;
+        unsigned slot=0;
+        while(slot<count && inputs[slot].value!=rx.attr_handle) ++slot;
+        if(slot==count || !inputs[slot].active) break;
+        uint8_t p[16]={};
         uint16_t n=0;
-        if(ble_hs_mbuf_to_flat(rx.om,p,sizeof p,&n) || n!=4){decoder={};break;}
-        auto k=decoder.feed(p,esp_timer_get_time()/1000);
+        if(ble_hs_mbuf_to_flat(rx.om,p,sizeof p,&n) || !n) break;
+        if(inputs[slot].id!=1) break;
+        uint32_t now=esp_timer_get_time()/1000;
+        auto k=muzhten::Key::none;
+        if(n==10) k=decoder.wide(p,now);
+        else if(n==4 || (n==5 && p[0]==1)) k=decoder.feed(p+n-4,now);
         if(k!=muzhten::Key::none){
             key=k;
             ESP_LOGI("MUZ","key=%u",unsigned(k));
         }
         break;}
+    case BLE_GAP_EVENT_REPEAT_PAIRING:{
+        // Do not silently discard a stored bond. Forget it only on explicit user action.
+        ESP_LOGW("MUZ","repeat pairing requested; forget remote and pair again");
+        return BLE_GAP_REPEAT_PAIRING_IGNORE;}
     case BLE_GAP_EVENT_DISCONNECT:
         ready=false;
         decoder={};
         key=muzhten::Key::reset;
-        state.edit([](auto &){seen=0;});
+        state.edit([&](auto &s){
+            seen=0;
+            auto &r=s.remote;
+            if(r.selected && (r.ready || r.busy)){
+                r.status=r.ready?I18N_REMOTE_LOST:I18N_REMOTE_JOIN_FAIL;
+                r.ready=r.busy=false;r.error=e->disconnect.reason;
+            }
+        });
         link=BLE_HS_CONN_HANDLE_NONE;
         ESP_LOGI("MUZ","disconnect=%d",e->disconnect.reason);
         break;
     default:break;
     }
     return 0;
+}
+void cancel(){
+    if(connecting.exchange(false)) ble_gap_conn_cancel();
+    closeLink(link);
+    ready=false;savePending=false;key=muzhten::Key::reset;
+    nextJoin=deadline=0;
+    state.edit([](auto &s){s.remote={};seen=0;});
+}
+void command(radio_op_t op,const radio_device_t &device){
+    if(op==REMOTE_DISCONNECT){
+        state.edit([](auto &s){
+            auto &r=s.remote;
+            r.ready=r.busy=false;r.status=I18N_RAD_READY;r.error=0;
+            seen=0;
+        });
+        deadline=0;
+        closeLink(link);
+        return;
+    }
+    if(op==REMOTE_DROP){
+        ble_addr_t addr{};
+        bool selectedPeer=false;
+        state.edit([&](auto &s){
+            selectedPeer=s.remote.selected;
+            memcpy(addr.val,s.remote.peer,6);
+            addr.type=s.remote.peer[6];
+        });
+        cancel();
+        int rc=selectedPeer?ble_store_util_delete_peer(&addr):0;
+        bool cleared=profile(nullptr,false) && (!rc || rc==BLE_HS_ENOENT);
+        state.edit([&](auto &s){s.remote.status=cleared?I18N_REMOTE_FORGOT:I18N_RAD_ERROR;});
+        return;
+    }
+    if(link!=BLE_HS_CONN_HANDLE_NONE || connecting) return;
+    uint32_t now=esp_timer_get_time()/1000;
+    state.edit([&](auto &s){
+        auto &r=s.remote;
+        if(r.busy || s.scanning) return;
+        if(op==REMOTE_JOIN){
+            if(r.selected) return;
+            int i=0;
+            while(i<r.count && memcmp(device.address,r.found[i],7)) ++i;
+            if(i==r.count) return;
+            r.selected=true;memcpy(r.peer,device.address,7);
+            --r.count;
+            memcpy(r.found[i],r.found[r.count],7);
+            r.rssi[i]=r.rssi[r.count];
+        }
+        if(!r.selected) return;
+        r.status=I18N_RAD_WAIT;r.busy=true;r.error=0;
+        seen=0;nextJoin=0;deadline=now+8000;
+    });
+}
+void tick(uint32_t now){
+    if(savePending.exchange(false)){
+        uint8_t a[7];state.edit([&](auto &s){memcpy(a,s.remote.peer,7);});
+        if(!profile(a,false)) state.edit([](auto &s){s.remote.paired=false;s.remote.status=I18N_REMOTE_STORE;});
+    }
+    if(deadline && int32_t(now-deadline)>=0){
+        deadline=0;
+        bool timed=false;
+        state.edit([&](auto &s){
+            auto &r=s.remote;
+            if(r.busy && r.selected){
+                timed=true;r.busy=false;r.status=I18N_REMOTE_JOIN_FAIL;r.error=BLE_HS_ETIMEOUT;
+            }
+        });
+        if(timed){
+            if(connecting.exchange(false)) ble_gap_conn_cancel();
+            closeLink(link);
+        }
+    }
+}
+bool takePeer(ble_addr_t &peer,uint32_t now){
+    if(connecting || link!=BLE_HS_CONN_HANDLE_NONE || (nextJoin && int32_t(now-nextJoin)<0)) return false;
+    bool found=false;
+    state.edit([&](auto &s){
+        auto &r=s.remote;
+        if(!r.selected || (r.status!=I18N_RAD_WAIT && r.status!=I18N_REMOTE_LOST) ||
+           !obd_ble::recent(now,seen)) return;
+        memcpy(peer.val,r.peer,6);peer.type=r.peer[6];seen=0;found=true;
+        r.status=I18N_RAD_WAIT;r.busy=true;r.error=0;
+    });
+    if(found){connecting=true;nextJoin=now+5000;deadline=now+16000;}
+    return found;
 }
 }
 // Never put background reports in the manual scan list or touch LVGL here.
@@ -218,7 +416,13 @@ void stopMonitor(){
     backgroundScan=false;
     obdSeen=0;
 }
+bool handsetBusy(){
+    return handset::connecting || (handset::link!=BLE_HS_CONN_HANDLE_NONE && !handset::ready);
+}
 void startMonitor(){
+    // The controller may retry link establishment after CONNECT returns.
+    // A new scan would take the radio and cause BLE_HS_EBUSY on that retry.
+    if(handsetBusy()) return;
     static bool active=false;
     const bool seeking=handset::link==BLE_HS_CONN_HANDLE_NONE ||
                        ((retry || manual.name[0]) && handle==BLE_HS_CONN_HANDLE_NONE);
@@ -246,32 +450,43 @@ int event(ble_gap_event *e,void *){
     case BLE_GAP_EVENT_DISC:{
         auto &d=e->disc;
         remoteReport(d);
-        auto verdict=reportedName(d);
-        if(verdict==obd_ble::Name::absent) break;
+        handset::observe(d);
+        ble_hs_adv_fields f{};
+        if((d.event_type!=BLE_HCI_ADV_RPT_EVTYPE_ADV_IND &&
+            d.event_type!=BLE_HCI_ADV_RPT_EVTYPE_SCAN_RSP) ||
+           ble_hs_adv_parse_fields(&f,d.data,d.length_data) || !f.name || !f.name_len ||
+           !f.name_is_complete || f.name_len>=sizeof(radio_device_t::name) ||
+           memchr(f.name,0,f.name_len) || muzhten::matches(f.name,f.name_len,true)) break;
+        const bool supported=obd_ble::classify(f.name,f.name_len,true)==obd_ble::Name::accepted;
         state.edit([&](auto &s){
+            if(!s.scanning) return;
             int i=0;
             for(;i<s.count;i++) if(!memcmp(s.list[i].address,d.addr.val,6) && s.list[i].address[6]==d.addr.type) break;
-            if(verdict!=obd_ble::Name::accepted){
-                if(i<s.count){ --s.count; s.list[i]=s.list[s.count]; }
-                return;
+            if(i==RADIO_MAX){
+                if(!supported) return;
+                while(i && !s.list[i-1].unsupported) --i;
+                if(!i) return;
+                --i;
             }
-            if(i==s.count){
-                if(i==RADIO_MAX) return;
-                auto &v=s.list[s.count++];
-                v={};
-                memcpy(v.address,d.addr.val,6);
-                v.address[6]=d.addr.type;
-                strlcpy(v.name,obd_ble::name,sizeof v.name);
-            }
-            s.list[i].rssi=d.rssi;
+            if(i==s.count) ++s.count;
+            auto &v=s.list[i];
+            v={};
+            memcpy(v.address,d.addr.val,6);
+            v.address[6]=d.addr.type;
+            memcpy(v.name,f.name,f.name_len);
+            v.unsupported=!supported;
+            v.rssi=d.rssi;
         });
         break;
     }
     case BLE_GAP_EVENT_DISC_COMPLETE:
+        state.edit([](auto &s){
+            s.scanning=false;
+            if(s.enabled && !s.connected) s.status=I18N_RAD_READY;
+        });
         advertise();
         state.edit([](auto &s){
-            ESP_LOGI("wireless","BLE scan: %d devices",s.count);
-            if(s.enabled && !s.count && s.status==I18N_RAD_ADV) s.status=I18N_RAD_EMPTY;
+            if(s.enabled && !s.count && !s.remote.count && s.status!=I18N_RAD_ERROR) s.status=I18N_RAD_EMPTY;
         });
         break;
     case BLE_GAP_EVENT_CONNECT:{
@@ -292,9 +507,13 @@ int event(ble_gap_event *e,void *){
                 if(!obd_ble::allowed(peer.name) || peer.address[6]!=desc.peer_ota_addr.type ||
                    memcmp(peer.address,desc.peer_ota_addr.val,6)) return;
             }
+            // Only a matching, explicitly selected OBD link can replace the saved peer.
+            if(central) pendingSave=peer;
             accepted=true;
             s.connected=true;s.busy=false;s.status=I18N_RAD_ONLINE;
             address(s.mac,sizeof s.mac,desc.peer_ota_addr.val);
+            memcpy(s.connected_address,desc.peer_ota_addr.val,6);
+            s.connected_address[6]=desc.peer_ota_addr.type;
             strlcpy(s.peer,central?peer.name:"BLE",sizeof s.peer);
         });
         if(!accepted){
@@ -364,6 +583,11 @@ int start(){
     int rc=nimble_port_init();
     if(rc) return rc;
     ble_hs_cfg.sync_cb=sync_host;
+    // HID peripherals can require bonding and key distribution across power cycles.
+    ble_hs_cfg.sm_bonding=1;
+    ble_hs_cfg.sm_our_key_dist=BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist=BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_store_config_init();
     ble_svc_gap_init();
     ble_svc_gatt_init();
     ble_svc_gap_device_name_set(name);
@@ -413,26 +637,28 @@ void ble_restore(){
     // The remote also works without a saved or powered OBD adapter.
     if(!radio_submit(true,RADIO_ENABLE,&d,nullptr)) ESP_LOGW("wireless","BLE startup enqueue failed");
 }
-void ble_obd_verified(){
-    state.edit([](auto &s){if(s.connected && obd_ble::allowed(selected.name)) verified=selected;});
-}
 static void remember(const Peer &p){
     static bool unsaved=false;
     if(unsaved || memcmp(&saved,&p,sizeof p)) unsaved=!persist(p);
     saved=p;
+    state.edit([&](auto &s){
+        memcpy(s.obd_address,p.address,7);
+        s.obd_saved=true;s.obd_save_failed=unsaved;
+    });
 }
 void ble_tick(){
     if(!enabled || !synced) return;
     Peer p{};
-    state.edit([&](auto &){p=verified;verified={};});
+    state.edit([&](auto &){p=pendingSave;pendingSave={};});
     if(p.name[0]){
         remember(p);
         retry=true;
         delaySeconds=2;
-        ESP_LOGI("wireless","OBD data verified: %s",p.name);
+        ESP_LOGI("wireless","OBD connected: %s",p.name);
     }
     startMonitor();
     uint32_t now=esp_timer_get_time()/1000;
+    handset::tick(now);
     if(manual.name[0]){
         if(handle!=BLE_HS_CONN_HANDLE_NONE){manual={};return;}
         if(backgroundScan && obd_ble::recent(now,obdSeen.exchange(0))){
@@ -447,7 +673,6 @@ void ble_tick(){
         }
         return;
     }
-    static uint32_t nextJoin=0;
     if(handle!=BLE_HS_CONN_HANDLE_NONE) due=now+2000;
     if(ble_gap_conn_active()) return;
     if(!backgroundScan) return;
@@ -455,12 +680,13 @@ void ble_tick(){
     if(!retry || handle!=BLE_HS_CONN_HANDLE_NONE || (due && int32_t(now-due)<0) ||
        !obd_ble::recent(now,obdSeen.exchange(0))){
         ble_addr_t peer{};
-        if(handset::link!=BLE_HS_CONN_HANDLE_NONE ||
-           (nextJoin && int32_t(now-nextJoin)<0) ||
-           !handset::takePeer(peer)) return;
+        if(!handset::takePeer(peer,now)) return;
         stopMonitor();
-        nextJoin=now+5000;
         int rc=ble_gap_connect(own,&peer,4000,nullptr,handset::events,nullptr);
+        if(rc){
+            handset::connecting=false;
+            handset::status(I18N_REMOTE_JOIN_FAIL,rc);
+        }
         ESP_LOGI("MUZ","join MUZHTEN rc=%d suffix=%02X%02X",rc,peer.val[1],peer.val[0]);
         return;
     }
@@ -472,18 +698,27 @@ void ble_tick(){
 }
 void ble_command(radio_op_t op,const radio_device_t &device){
     static bool initialized=false;
-    if(op==RADIO_DISABLE || op==RADIO_DROP){
+    if(op>=REMOTE_JOIN){
+        if(enabled && synced) handset::command(op,device);
+        return;
+    }
+    if(op==RADIO_DISABLE || op==RADIO_DROP || op==RADIO_FORGET){
         retry=false;
         manual={};
         Peer pending{};
-        state.edit([&](auto &){pending=verified;selected={};verified={};});
-        if(pending.name[0]) remember(pending);
+        state.edit([&](auto &){pending=pendingSave;selected={};pendingSave={};});
+        if(op==RADIO_FORGET){
+            if(!persist(Peer{})){failed(ESP_FAIL);return;}
+            saved={};
+            state.edit([](auto &s){s.obd_saved=s.obd_save_failed=false;});
+        }else if(pending.name[0]) remember(pending);
         if(op==RADIO_DISABLE) enabled=false;
         if(synced){
-            if(!enabled) handset::closeLink(handset::link);
+            if(!enabled) handset::cancel();
             stopMonitor();
             if(ble_gap_disc_active()) ble_gap_disc_cancel();
-            if(ble_gap_conn_active()) ble_gap_conn_cancel();
+            state.edit([](auto &s){s.scanning=false;});
+            if(!handset::connecting && ble_gap_conn_active()) ble_gap_conn_cancel();
             if(ble_gap_adv_active()) ble_gap_adv_stop();
             if(handle!=BLE_HS_CONN_HANDLE_NONE){
                 int rc=ble_gap_terminate(handle,BLE_ERR_REM_USER_CONN_TERM);
@@ -497,11 +732,13 @@ void ble_command(radio_op_t op,const radio_device_t &device){
     if(op==RADIO_ENABLE){
         if(obd_ble::allowed(device.name)){
             saved=peerOf(device);
+            remember(saved);
             retry=true;
             due=0;
             delaySeconds=2;
         }
         if(enabled) return;
+        handset::restore();
         enabled=true;
         state.edit([](auto &s){s.enabled=s.busy=true;s.status=I18N_RAD_START;});
         if(!initialized){
@@ -511,33 +748,38 @@ void ble_command(radio_op_t op,const radio_device_t &device){
         }else advertise();
         return;
     }
-    if(!synced || !enabled || handle!=BLE_HS_CONN_HANDLE_NONE) return;
-    // A manual scan or join always takes precedence over a scheduled retry.
-    stopMonitor();
-    retry=false;
-    manual={};
-    if(ble_gap_conn_active()){
-        ble_gap_conn_cancel();
-    }
+    if(!synced || !enabled || handsetBusy() || ble_gap_conn_active() || manual.name[0]) return;
     if(op==RADIO_SCAN){
+        // One active discovery for both profiles. Keep live links and saved retries.
+        stopMonitor();
+        if(ble_gap_disc_active()) return;
         if(ble_gap_adv_active()) ble_gap_adv_stop();
-        state.edit([](auto &s){s.count=0;s.busy=true;s.status=I18N_RAD_SEARCH;});
+        state.edit([](auto &s){
+            s.count=s.remote.count=0;
+            s.scanning=true;
+            if(!s.connected) s.status=I18N_RAD_SEARCH;
+        });
         ble_gap_disc_params p{};
         p.filter_duplicates=1;
-        int rc=ble_gap_disc(own,4000,&p,event,nullptr);
-        if(rc){advertise();failed(rc);}
-    }else if(op==RADIO_JOIN){
-        bool listed=false;
+        int rc=ble_gap_disc(own,4500,&p,event,nullptr);
+        if(rc){
+            state.edit([](auto &s){s.scanning=false;});
+            advertise();failed(rc);
+        }
+    }else if(op==RADIO_JOIN || op==RADIO_RETRY){
+        if(handle!=BLE_HS_CONN_HANDLE_NONE) return;
+        stopMonitor();
+        bool listed=op==RADIO_RETRY && obd_ble::allowed(saved.name);
         state.edit([&](auto &s){
             for(int i=0;i<s.count;i++)
-                if(!memcmp(s.list[i].address,device.address,7) && obd_ble::allowed(s.list[i].name))
+                if(!s.scanning && !s.list[i].unsupported && !memcmp(s.list[i].address,device.address,7) && obd_ble::allowed(s.list[i].name))
                     listed=true;
         });
-        if(!listed || !obd_ble::allowed(device.name)){advertise();failed(BLE_HS_EINVAL);return;}
+        if(!listed || (op==RADIO_JOIN && !obd_ble::allowed(device.name))){advertise();failed(BLE_HS_EINVAL);return;}
         // The list may have been open for minutes. Recheck the selected
         // address and current name before issuing any connection request.
         if(ble_gap_adv_active()) ble_gap_adv_stop();
-        manual=peerOf(device);
+        manual=op==RADIO_RETRY?saved:peerOf(device);
         manualDeadline=uint32_t(esp_timer_get_time()/1000)+4000;
         state.edit([](auto &s){s.busy=true;s.status=I18N_RAD_WAIT;});
     }

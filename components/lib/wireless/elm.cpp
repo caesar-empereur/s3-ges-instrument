@@ -31,7 +31,6 @@ obd::Decoder decoder;
 uint16_t conn=BLE_HS_CONN_HANDLE_NONE,rx,tx;
 ble_npl_callout timer;
 bool initialized;
-bool verified;
 char response[256];
 size_t used;
 const char *pending;
@@ -155,7 +154,6 @@ void elm_start(uint16_t c,const char *name){
     vin={};
     trace.connect(name,esp_timer_get_time()/1000);
     portEXIT_CRITICAL(&lock);
-    verified=false;
     step=tx=rx=0;
     plan={};
     windowStart=speeds=rpms=0;
@@ -224,11 +222,6 @@ void elm_receive(const ble_gap_event *e){
                          unsigned(now-windowStart),unsigned(desc.conn_itvl)*1250);
                 windowStart=now;
                 speeds=rpms=0;
-            }
-            // ATRV alone only proves the adapter has power. Wait for ECU data.
-            if(ok && !verified && pending[0]=='0' && pending[1]=='1'){
-                verified=true;
-                ble_obd_verified();
             }
             if((step<9 || step%50==0) && !setup && !isVin) ESP_LOGI("OBD","%s valid=%d speed=%.0f rpm=%.0f samples=%lu",
                 pending,ok,decoder.data.value[obd::Speed],decoder.data.value[obd::Rpm],(unsigned long)decoder.data.received);

@@ -60,6 +60,20 @@ static_assert(stroke({0x02966018,0x03960019,0x03c66018,0x03366118,0x03c20119,0x0
 static_assert(stroke({0x03525132,0x02525132,0x00b55132},Key::none));
 static_assert(stroke({0x02526118,0x02520119,0x03526118,0x03366118,0x03c66018,0x03320019,0x02326018,0x00326018},Key::none));
 static_assert(stroke({0x032c811c},Key::none));
+constexpr bool wideStroke(uint8_t flags,int x,int start,int end,Key expected,unsigned duration=120) {
+    muzhten::Decoder d;
+    uint8_t p[10]={0,uint8_t(x),uint8_t(x>>8),uint8_t(start),uint8_t(start>>8),4,0,4,0x90,3};
+    if(d.wide(p,0)!=Key::none) return false;
+    p[0]=flags;
+    if(d.wide(p,20)!=Key::none) return false;
+    p[0]=0; p[3]=uint8_t(end); p[4]=uint8_t(end>>8);
+    return d.wide(p,20+duration)==expected && d.wide(p,40+duration)==Key::none;
+}
+static_assert(wideStroke(3,1024,0x390,0x1090,Key::up));
+static_assert(wideStroke(3,1024,0x890,0x20,Key::down));
+static_assert(wideStroke(0x83,0x4f0,0x780,0x780,Key::center));
+static_assert(wideStroke(3,1024,0x390,0x1090,Key::none,600));
+static_assert(wideStroke(3,1024,0x390,0x590,Key::none));
 constexpr bool remoteClicks(int second,Action expected) {
     muzhten::Buttons buttons;
     int count=0;

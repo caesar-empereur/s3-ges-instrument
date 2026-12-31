@@ -39,14 +39,17 @@ void elm_diag_read(elm_link_t *l,elm_history_t *h){
  if(h)*h=(elm_history_t){5,5,{{"010C","41 0C 25 80"},{"010D","41 0D 48"},{"0105","41 05 80"},{"0142","41 42 35 E8"},{"ATRV","13.8V"}}};
 }
 static i18n_text_id_t radio_demo;
+static remote_state_t remote_demo;
+static bool saved_demo;
+void capture_remote_detail(bool active);
 void radio_read(bool b,radio_state_t *r){
  *r=(radio_state_t){.status=I18N_RAD_READY,.enabled=true,.count=3,
  .list={{"Instrument-Lab",-43,true},{"Studio-2G",-56,true},{"Guest",-68,false}}};
  if(online){r->status=I18N_RAD_ONLINE;r->connected=true;strcpy(r->peer,b?"OBDII":"Instrument-Lab");strcpy(r->ip,"192.168.1.86");strcpy(r->mac,"02:00:00:00:00:01");}
- if(b){strcpy(r->list[0].name,"OBDII");strcpy(r->list[1].name,"ELM327");strcpy(r->list[2].name,"BLE-GPS");}
+ if(b){r->obd_saved=saved_demo;r->obd_address[0]=0x16;r->obd_address[1]=0xa2;r->remote=remote_demo;strcpy(r->list[0].name,"OBDII");r->count=1;r->list[0].address[0]=0x16;r->list[0].address[1]=0xa2;}
  if(radio_demo){
     r->status=radio_demo;r->enabled=radio_demo!=I18N_RAD_OFF;
-    r->busy=radio_demo==I18N_RAD_WAIT || radio_demo==I18N_RAD_SEARCH;
+    r->scanning=b && radio_demo==I18N_RAD_SEARCH; r->busy=radio_demo==I18N_RAD_WAIT || radio_demo==I18N_RAD_SEARCH;
     r->count=0;strcpy(r->peer,b?"OBDII":"Instrument-Lab");
  }
 }
@@ -98,6 +101,21 @@ void menus(void){
           const i18n_text_id_t states[]={I18N_RAD_OFF,I18N_RAD_SEARCH,I18N_RAD_WAIT,I18N_RAD_EMPTY,I18N_RAD_ERROR,I18N_WIFI_AUTH_FAILED};
           for(int k=0;k<(i==1?6:5);k++){radio_demo=states[k];settle(250);shot("09_radio_%d_%d",i,k);}
           radio_demo=0;online=true;settle(300);shot("09_online_%d",i);online=false;settle(300);
+          if(i==2 && getenv("S3_REMOTE_PREVIEW")){
+              settle(250);shot("remote_idle");
+              remote_demo=(remote_state_t){.status=I18N_REMOTE_PICK,.count=2,
+                .found={{0xda,4},{0x78,0x86}},.rssi={-53,-72}};
+              settle(250);shot("remote_scan");
+              remote_demo=(remote_state_t){.status=I18N_REMOTE_PAIR_FAIL,.selected=true,
+                .peer={0xda,4,0,0,0,2},.error=520};
+              settle(250);shot("remote_error");
+              online=true;remote_demo.count=1;remote_demo.found[0][0]=0x78;remote_demo.found[0][1]=0x86;remote_demo.ready=true;remote_demo.error=0;remote_demo.status=I18N_RAD_ONLINE;
+              settle(250);shot("remote_ok");
+              capture_remote_detail(true);settle(250);shot("remote_detail");online=false;capture_remote_detail(false);
+              saved_demo=true;remote_demo.ready=false;remote_demo.paired=true;remote_demo.status=I18N_REMOTE_LOST;
+              settle(250);shot("remote_saved");
+              saved_demo=false;remote_demo=(remote_state_t){0};
+          }
        }
        if(c==4 && i==3){obd_toggle(NULL);settle(100);shot("09_pause");}
        if(c==5 && i==1){

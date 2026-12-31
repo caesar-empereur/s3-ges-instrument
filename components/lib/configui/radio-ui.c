@@ -8,6 +8,8 @@
 
 #define T(id) i18n_get(I18N_##id)
 static bool ble, editing, dirty;
+enum { LIST, OBD_DETAIL, REMOTE_DETAIL };
+static int detail_page;
 static lv_obj_t *root, *entry, *hint, *eye;
 static lv_timer_t *poll;
 static UI_BSS radio_state_t view, latest;
@@ -71,6 +73,7 @@ static void submit(lv_event_t *e){
     if(pending) radio_ui_back();
 }
 bool radio_ui_back(void){
+    if(detail_page){detail_page=LIST;dirty=true;return true;}
     if(!editing) return false;
     if(entry) lv_textarea_set_text(entry,"");
     editing=false;
@@ -116,7 +119,138 @@ static void editor(void){
     lv_obj_add_event_cb(kb,submit,LV_EVENT_READY,NULL);
     lv_obj_add_event_cb(kb,back,LV_EVENT_CANCEL,NULL);
 }
+static void detail(lv_event_t *e){
+    if(pending || view.scanning) return;
+    detail_page=(int)(intptr_t)lv_event_get_user_data(e);
+    dirty=true;
+}
+static void manage(lv_event_t *e){
+    if(pending) return;
+    radio_op_t op=(radio_op_t)(intptr_t)lv_event_get_user_data(e);
+    send(op,NULL,NULL);
+    if(pending){detail_page=LIST;dirty=true;}
+}
+static void pick(lv_event_t *e){
+    if(pending || view.busy || view.scanning || view.remote.busy) return;
+    int i=(int)(intptr_t)lv_event_get_user_data(e);
+    if(i<0){
+        if(view.remote.selected){lv_label_set_text(hint,T(BLE_REPLACE));return;}
+        radio_device_t d={0};
+        memcpy(d.address,view.remote.found[-1-i],7);
+        send(REMOTE_JOIN,&d,NULL);
+    }else if(view.list[i].unsupported) lv_label_set_text(hint,T(BLE_UNKNOWN));
+    else if(view.connected) lv_label_set_text(hint,T(BLE_SWITCH));
+    else send(RADIO_JOIN,&view.list[i],NULL);
+}
+static void device_row(lv_obj_t *parent,int y,const char *name,const char *status,
+                       uint32_t color,lv_event_cb_t cb,int id){
+    lv_obj_t *label=button(parent,name,0,y,354,54,0x102E42,cb,id);
+    lv_obj_t *row=lv_obj_get_parent(label);
+    lv_obj_t *right=text(row,status,0,0,162,color);
+    lv_obj_set_style_text_align(right,LV_TEXT_ALIGN_RIGHT,0);
+    lv_obj_align(right,LV_ALIGN_RIGHT_MID,-12,0);
+    lv_point_t size;
+    lv_text_get_size(&size,status,&app_font_22,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+    lv_obj_set_width(label,354-38-LV_MIN(162,size.x));
+    lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_LEFT,0);
+    lv_obj_align(label,LV_ALIGN_LEFT_MID,14,0);
+}
+static void remote_name(char *out,size_t n,const uint8_t *addr){
+    snprintf(out,n,"MUZHTEN  %02X%02X",addr[1],addr[0]);
+}
+static void bluetooth_overview(void){
+    const remote_state_t *r=&view.remote;
+    char name[48],line[96];
+    lv_obj_t *title=text(root,T(MENU_BLE),85,24,310,0xFFFFFF);
+    lv_obj_set_style_text_font(title,&app_font_28,0);
+    if((detail_page==REMOTE_DETAIL && !r->selected) ||
+       (detail_page==OBD_DETAIL && !view.connected && !view.obd_saved)) detail_page=LIST;
+    if(detail_page){
+        bool remote=detail_page==REMOTE_DETAIL;
+        if(remote) remote_name(name,sizeof name,r->peer);
+        bool online=remote?r->ready:view.connected;
+        text(root,remote?name:online?view.peer:"OBDII",50,104,380,0xFFFFFF);
+        const uint8_t *addr=remote?r->peer:view.obd_address;
+        if(remote || !online) snprintf(line,sizeof line,"%02X:%02X:%02X:%02X:%02X:%02X",
+            addr[5],addr[4],addr[3],addr[2],addr[1],addr[0]);
+        text(root,remote || !online?line:view.mac,45,146,390,0xA6DDF4);
+        const char *msg=remote?i18n_get(r->status):online?T(RAD_ONLINE):T(BLE_SAVED);
+        if(remote && r->error && r->status!=I18N_REMOTE_LOST){
+            snprintf(line,sizeof line,"%s (%d)",msg,r->error);msg=line;
+        }
+        hint=text(root,msg,20,193,440,!online?0xFFBF84:0x42F5B6);
+        if(!r->busy && !view.busy){
+            button(root,!online?T(REMOTE_RETRY):T(RAD_DROP),98,248,284,54,0x036D88,
+                   manage,remote?(r->ready?REMOTE_DISCONNECT:REMOTE_RETRY):(online?RADIO_DROP:RADIO_RETRY));
+            if(remote || !online || !strcmp(view.peer,"OBDII"))
+                button(root,T(BLE_FORGET),98,312,284,54,0x923853,manage,remote?REMOTE_DROP:RADIO_FORGET);
+        }
+        button(root,T(RAD_BACK),146,380,188,48,0x173145,back,0);
+        return;
+    }
+    lv_obj_t *head=text(root,T(BLE_CONNECTED),90,70,310,0x71DFFF);
+    lv_obj_set_style_text_align(head,LV_TEXT_ALIGN_LEFT,0);
+    lv_obj_t *group=lv_obj_create(root);
+    lv_obj_remove_style_all(group);
+    lv_obj_set_pos(group,63,106);
+    lv_obj_set_size(group,354,116);
+    lv_obj_remove_flag(group,LV_OBJ_FLAG_SCROLLABLE);
+    int y=0;
+    if(view.connected){
+        device_row(group,y,view.peer,T(RAD_ONLINE),0x42F5B6,detail,OBD_DETAIL);y+=62;
+    }
+    if(r->ready){
+        remote_name(name,sizeof name,r->peer);
+        device_row(group,y,name,T(RAD_ONLINE),0x42F5B6,detail,REMOTE_DETAIL);y+=62;
+    }
+    if(!y) text(group,T(BLE_NONE),0,13,354,0x99B4C3);
+    y=y>62?228:170;
+    head=text(root,T(BLE_NEARBY),66,y+9,234,0x71DFFF);
+    lv_obj_set_style_text_align(head,LV_TEXT_ALIGN_LEFT,0);
+    if(!view.scanning && !view.busy && !r->busy)
+        button(root,T(RAD_SCAN),309,y,106,46,0x036D88,action,RADIO_SCAN);
+    const char *msg="";
+    if(view.obd_save_failed) msg=T(REMOTE_STORE);
+    if(view.busy || view.status==I18N_RAD_ERROR) msg=i18n_get(view.status);
+    if(view.scanning) msg=T(RAD_SEARCH);
+    else if(r->busy || r->status==I18N_REMOTE_STORE || r->status==I18N_RAD_ERROR) msg=i18n_get(r->status);
+    hint=text(root,msg,55,y+50,370,0xFFBF84);
+    if(view.scanning || view.busy || r->busy) return;
+    lv_obj_t *list=lv_obj_create(root);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_pos(list,63,y+50);
+    lv_obj_set_size(list,354,396-y-50);
+    lv_obj_set_scroll_dir(list,LV_DIR_VER);
+    int pos=0;
+    if(r->selected && !r->ready){
+        remote_name(name,sizeof name,r->peer);
+        const char *state=r->error && r->status!=I18N_REMOTE_LOST?i18n_get(r->status):
+                          r->paired?T(BLE_PAIRED):T(REMOTE_RETRY);
+        device_row(list,pos,name,state,0xFFBF84,detail,REMOTE_DETAIL);pos+=62;
+    }
+    if(view.obd_saved && !view.connected){
+        snprintf(name,sizeof name,"OBDII  %02X%02X",view.obd_address[1],view.obd_address[0]);
+        device_row(list,pos,name,T(BLE_SAVED),0x71DFFF,detail,OBD_DETAIL);pos+=62;
+    }
+    for(int i=0;i<r->count;i++){
+        remote_name(name,sizeof name,r->found[i]);
+        device_row(list,pos,name,T(RAD_CONNECT),0x71DFFF,pick,-1-i);pos+=62;
+    }
+    for(int pass=0;pass<2;pass++) for(int i=0;i<view.count;i++){
+        const radio_device_t *d=&view.list[i];
+        if(d->unsupported!=pass || (view.obd_saved && !view.connected && !memcmp(view.obd_address,d->address,7)) ||
+           (view.connected && !memcmp(view.connected_address,d->address,7))) continue;
+        snprintf(name,sizeof name,"%s  %02X%02X",d->name,d->address[1],d->address[0]);
+        device_row(list,pos,name,d->unsupported?T(BLE_UNKNOWN):T(RAD_CONNECT),
+                   d->unsupported?0x99B4C3:0x71DFFF,pick,i);pos+=62;
+    }
+    if(!pos && !*msg) lv_label_set_text(hint,view.status==I18N_RAD_EMPTY?T(RAD_EMPTY):T(BLE_SCAN_HINT));
+    if(pos) lv_obj_set_pos(hint,65,402);
+    lv_obj_set_width(hint,350);
+    lv_obj_set_x(hint,65);
+}
 static void overview(void){
+    if(ble && view.enabled){bluetooth_overview();return;}
     lv_obj_t *title=text(root,ble?T(MENU_BLE):T(MENU_WIFI),60,28,360,0xFFFFFF);
     lv_obj_set_style_text_font(title,&app_font_28,0);
     char message[112];
@@ -145,13 +279,7 @@ static void overview(void){
         button(root,T(RAD_DROP),112,350,256,65,0x923853,action,RADIO_DROP);
         return;
     }
-    if(ble && view.status==I18N_RAD_WAIT){
-        text(root,view.peer,16,162,448,0xFFFFFF);
-        button(root,T(RAD_DROP),112,350,256,65,0x923853,action,RADIO_DROP);
-        return;
-    }
-    if(ble) text(root,"S3-Instrument",12,141,290,0xF0F6FF);
-    else text(root,(view.status==I18N_RAD_WAIT || view.status==I18N_WIFI_DHCP)?view.peer:"2.4 GHz",12,141,290,0xF0F6FF);
+    text(root,(view.status==I18N_RAD_WAIT || view.status==I18N_WIFI_DHCP)?view.peer:"2.4 GHz",12,141,290,0xF0F6FF);
     if(!view.busy) button(root,T(RAD_SCAN),311,130,142,54,0x036D88,action,RADIO_SCAN);
     if(view.busy || !view.count) return;
     lv_obj_t *list=lv_obj_create(root);
@@ -165,7 +293,7 @@ static void overview(void){
         lv_obj_set_width(label,260);
         lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_LEFT,0);
         lv_obj_align(label,LV_ALIGN_LEFT_MID,14,0);
-        snprintf(detail,sizeof detail,"%s %d dBm",ble?"":(d->secure?T(RAD_LOCK):T(RAD_OPEN)),d->rssi);
+        snprintf(detail,sizeof detail,"%s %d dBm",d->secure?T(RAD_LOCK):T(RAD_OPEN),d->rssi);
         lv_obj_t *signal=text(lv_obj_get_parent(label),detail,0,0,156,0x83CEE5);
         lv_obj_align(signal,LV_ALIGN_RIGHT_MID,-4,0);
     }
@@ -176,7 +304,8 @@ static void refresh(lv_timer_t *timer){
     if(pending && lv_tick_elaps(submitted)<180) return;
     pending=false;
     radio_read(ble,&latest);
-    if(!dirty && view.status==latest.status && view.enabled==latest.enabled &&
+    if(!dirty && ble && view.scanning && latest.scanning) return;
+    if(!dirty && (!ble || !memcmp(&view.remote,&latest.remote,sizeof view.remote)) && view.status==latest.status && view.enabled==latest.enabled &&
        view.busy==latest.busy && view.connected==latest.connected &&
        (latest.busy || !memcmp(&view,&latest,sizeof view))) return;
     dirty=false;
@@ -191,7 +320,7 @@ static void screen_event(lv_event_t *e){
     if(lv_event_get_code(e)==LV_EVENT_SCREEN_LOADED){
         root=screen;
         ble=(bool)(intptr_t)lv_event_get_user_data(e);
-        editing=pending=false;
+        detail_page=LIST;editing=pending=false;
         dirty=true;
         refresh(NULL);
         if(!view.enabled){

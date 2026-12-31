@@ -977,7 +977,8 @@ void configlvgl_radio_content_ready(lv_obj_t *screen)
 {
     // Recreate the top swipe area after changing the list or keyboard.
     // Bubble horizontal swipes without putting an overlay over the keys.
-    add_top_return_hotspot(screen);
+    lv_obj_t *top=add_top_return_hotspot(screen);
+    if(screen==ble_screen) lv_obj_set_height(top,28); // Keep Bluetooth controls clickable.
     enable_child_gesture_bubble(screen);
 }
 
